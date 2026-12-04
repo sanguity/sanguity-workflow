@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Measure whether the Sanguity workflow is working. Standard library only; reads local files and, with --github,
+the GitHub CLI. Writes only the metrics log.
+
+  metrics report [--split DATE] [--since DATE] [--github] [--json]
+      Agents' token use and full browser-check runs, from Claude Code's own transcripts (no logging needed); review
+      rounds and escaped bugs from the log; bug issues from GitHub with --github. --split compares before and after a
+      date (the plugin went in on 2026-12-05); without it, by ISO week.
+  metrics round --change ID --round N --gating G --other O [--confirmed C --rejected R --unresolved U]
+                [--fix-induced F] [--tests-added T] [--classes DATA,ACC] [--note TEXT]
+      Log one review round, after its findings are sorted (workflow §6).
+  metrics escaped --change ID --found-by owner|dev|review|ci|user [--class DATA] [--issue N] [--note TEXT]
+      Log a bug found in code that had already been merged.
+
+The log is $SANGUITY_METRICS_LOG, or ~/.claude/sanguity-metrics.jsonl. Transcripts are found with
+$SANGUITY_TRANSCRIPTS (a glob of project folders), or ~/.claude/projects/-work-sanguity*.
+"""
+import argparse, datetime as dt, glob, json, os, re, statistics, subprocess, sys
+
+LOG = os.path.expanduser(os.environ.get("SANGUITY_METRICS_LOG", "~/.claude/sanguity-metrics.jsonl"))
+PROJECTS = os.path.expanduser(os.environ.get("SANGUITY_TRANSCRIPTS", "~/.claude/projects/-work-sanguity*"))
+FOUND_BY = ("owner", "dev", "review", "ci", "user")
+# A run of the browser check: python, its own flags, then the script, and the arguments up to the end of that command.
+# Reads of the file (grep, sed, an edit) and py_compile don't match.
+BROWSER_RUN = re.compile(r"\bpython3?(?:\s+-[A-Za-z]+)*\s+(?:\S*/)?tests/browser_check\.py\b([^;&|\n]*)")
+
+# Proposed targets (README, Outcomes). A target is a claim to test, not a fact; change it here when the owner does.
+TARGETS = {
+    "share_peak_over_300k": ("share of agents whose context passed 300k tokens", "<=", 0.05),
+    "full_browser_per_agent": ("full browser-check runs per agent", "<=", 0.05),
+    "median_rounds": ("median review rounds per change", "<=", 3),
+    "changes_over_5": ("changes past round 5", "<=", 0),
+    "fix_induced_per_round": ("gating findings in a fix's own code, per round after the first", "<=", 0.5),
+}
+
+
+def die(msg):
+    print(f"metrics: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def day(s):
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")) if "T" in s else \
+            dt.datetime.fromisoformat(s).replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        die(f"not a date: {s!r} (use YYYY-MM-DD)")
+
+
+def append(rec):
+    rec["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, sort_keys=True) + "\n")
+    print(f"logged to {LOG}: {json.dumps(rec, sort_keys=True)}")
+
+
+def read_log():
+    out = []
+    if not os.path.exists(LOG):
+        return out
+    with open(LOG, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError:
+                    die(f"{LOG}:{n} isn't JSON; fix or remove that line")
+    return out
+
+
+def scan_transcript(path):
+    """Usage per model call (deduplicated by message id), the time span and full browser-check runs."""
+    calls, first, last, full, parts = {}, None, None, 0, 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            ts = d.get("timestamp")
+            if ts:
+                first = ts if first is None or ts < first else first
+                last = ts if last is None or ts > last else last
+            m = d.get("message")
+            if not isinstance(m, dict):
+                continue
+            u = m.get("usage")
+            if u and m.get("id"):
+                calls[m["id"]] = (ts, m.get("model"), u)
+            for c in m.get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash":
+                    for run in BROWSER_RUN.finditer(str((c.get("input") or {}).get("command", ""))):
+                        args = run.group(1)
+                        if "--parts" in args:
+                            continue
+                        if "--part" in args:
+                            parts += 1
+                        else:
+                            full += 1
+    peak = cum = fresh = out = 0
+    models = {}
+    for ts, model, u in calls.values():
+        ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        o = int(u.get("output_tokens") or 0)
+        peak, cum, out = max(peak, ctx + o), cum + ctx + o, out + o
+        fresh += int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) + o
+        models[model] = models.get(model, 0) + 1
+    model = max(models, key=models.get) if models else None
+    return {"start": first, "end": last, "calls": len(calls), "peak": peak, "cumulative": cum, "fresh": fresh, "output": out,
+            "model": model, "full_browser": full, "part_browser": parts}
+
+
+def agents():
+    out = []
+    for p in glob.glob(os.path.join(PROJECTS, "*", "subagents", "agent-*.jsonl")):
+        a = scan_transcript(p)
+        if not a["start"] or not a["calls"]:
+            continue
+        meta = p[:-len(".jsonl")] + ".meta.json"
+        try:
+            with open(meta, encoding="utf-8") as f:
+                m = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            m = {}
+        a.update(type=m.get("agentType"), description=m.get("description"), path=p)
+        out.append(a)
+    return out
+
+
+def leads():
+    return [dict(scan_transcript(p), path=p) for p in glob.glob(os.path.join(PROJECTS, "*.jsonl"))]
+
+
+def github_bugs(since):
+    cmd = ["gh", "issue", "list", "--repo", "sanguity/sanguity", "--label", "bug", "--state", "all", "--limit", "1000",
+           "--json", "number,createdAt"]
+    if since:
+        cmd += ["--search", f"created:>={since.date().isoformat()}"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"gh didn't run: {e}"
+    if r.returncode:
+        return None, f"gh exit {r.returncode}: {r.stderr.strip()[:200]}"
+    return json.loads(r.stdout), None
+
+
+def period_of(ts, split):
+    t = day(ts)
+    if split:
+        return "before" if t < split else "after"
+    y, w, _ = t.isocalendar()
+    return f"{y}-W{w:02d}"
+
+
+def pct(xs, q):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(q * (len(xs) - 1) + 0.5))] if xs else 0
+
+
+def report(a):
+    split = day(a.split) if a.split else None
+    since = day(a.since) if a.since else None
+    keep = lambda ts: ts and (since is None or day(ts) >= since)
+    res = {"split": a.split, "since": a.since, "agents": {}, "leads": {}, "rounds": {}, "escaped": {}, "github": {},
+           "notes": []}
+
+    groups = {}
+    for x in agents():
+        if keep(x["start"]):
+            groups.setdefault(period_of(x["start"], split), []).append(x)
+    for k, xs in sorted(groups.items()):
+        peaks = [x["peak"] for x in xs]
+        res["agents"][k] = {
+            "agents": len(xs),
+            "median_peak_k": round(statistics.median(peaks) / 1000),
+            "p90_peak_k": round(pct(peaks, 0.9) / 1000),
+            "share_peak_over_300k": round(sum(p > 300_000 for p in peaks) / len(xs), 2),
+            "median_fresh_k": round(statistics.median(x["fresh"] for x in xs) / 1000),
+            "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
+            "median_processed_k": round(statistics.median(x["cumulative"] for x in xs) / 1000),
+            "median_output_k": round(statistics.median(x["output"] for x in xs) / 1000, 1),
+            "full_browser_per_agent": round(sum(x["full_browser"] for x in xs) / len(xs), 3),
+        }
+    lg = {}
+    for x in leads():
+        if keep(x["start"]):
+            lg.setdefault(period_of(x["start"], split), []).append(x)
+    for k, xs in sorted(lg.items()):
+        res["leads"][k] = {"sessions": len(xs), "total_fresh_m": round(sum(x["fresh"] for x in xs) / 1e6, 1),
+                           "total_processed_m": round(sum(x["cumulative"] for x in xs) / 1e6, 1)}
+
+    log = [r for r in read_log() if keep(r.get("at"))]
+    changes = {}
+    for r in log:
+        if r.get("kind") == "round":
+            changes.setdefault((period_of(r["at"], split), r["change"]), []).append(r)
+    per = {}
+    for (k, _), rs in changes.items():
+        per.setdefault(k, []).append(rs)
+    for k, cs in sorted(per.items()):
+        rounds = [max(r["round"] for r in rs) for rs in cs]
+        allr = [r for rs in cs for r in rs]
+        later = [r for r in allr if r["round"] > 1]
+        judged = sum(r.get("confirmed", 0) + r.get("rejected", 0) + r.get("unresolved", 0) for r in allr)
+        res["rounds"][k] = {
+            "changes": len(cs),
+            "median_rounds": statistics.median(rounds),
+            "max_rounds": max(rounds),
+            "changes_over_5": sum(n > 5 for n in rounds),
+            "gating": sum(r["gating"] for r in allr),
+            "other": sum(r["other"] for r in allr),
+            "verifier_rejected_share": round(sum(r.get("rejected", 0) for r in allr) / judged, 2) if judged else None,
+            "fix_induced_per_round": round(sum(r.get("fix_induced", 0) for r in later) / len(later), 2) if later else None,
+            "tests_added": sum(r.get("tests_added", 0) for r in allr),
+        }
+    for r in log:
+        if r.get("kind") == "escaped":
+            e = res["escaped"].setdefault(period_of(r["at"], split), {"bugs": 0, "by": {}})
+            e["bugs"] += 1
+            e["by"][r["found_by"]] = e["by"].get(r["found_by"], 0) + 1
+    if not log:
+        res["notes"].append(f"no review rounds or escaped bugs logged yet ({LOG})")
+
+    if a.github:
+        bugs, err = github_bugs(since)
+        if err:
+            res["notes"].append(f"GitHub not counted: {err}")
+        else:
+            for b in bugs:
+                k = period_of(b["createdAt"], split)
+                res["github"][k] = res["github"].get(k, 0) + 1
+    return res
+
+
+def check(name, value):
+    if value is None or name not in TARGETS:
+        return ""
+    _, op, t = TARGETS[name]
+    return "  [meets target]" if value <= t else f"  [target {op} {t}]"
+
+
+def change(before, period, k, v):
+    if period != "after" or not isinstance(before, dict) or not isinstance(v, (int, float)):
+        return ""
+    b = before.get(k)
+    if not isinstance(b, (int, float)) or not b:
+        return ""
+    return f"  ({(v - b) / b:+.0%} vs before)"
+
+
+def show(res):
+    head = f"split at {res['split']}" if res["split"] else "by ISO week"
+    print(f"Sanguity workflow metrics ({head}{', since ' + res['since'] if res['since'] else ''})\n")
+    sections = [
+        ("Agents (from transcripts). Tokens in thousands (_k) or millions (_m). peak: the context at its largest, as an\n"
+         "agent's completion notice reports it. fresh: new input and output, the cost that matters. processed: fresh plus\n"
+         "the cached context re-read on every call.", "agents"),
+        ("Lead sessions (from transcripts)", "leads"),
+        ("Review rounds (from the log)", "rounds"),
+        ("Bugs found after merge (from the log)", "escaped"),
+    ]
+    for title, key in sections:
+        print(title)
+        if not res[key]:
+            print("  nothing yet\n")
+            continue
+        before = res[key].get("before") if res["split"] else None
+        for period, vals in res[key].items():
+            print(f"  {period}")
+            for k, v in vals.items():
+                print(f"    {k:28} {v}{change(before, period, k, v)}{check(k, v)}")
+        print()
+    if res["github"]:
+        print("Issues labelled bug opened on GitHub (a proxy: it counts every bug report, escaped or not)")
+        for period, n in res["github"].items():
+            print(f"  {period:12} {n}")
+        print()
+    for n in res["notes"]:
+        print(f"note: {n}")
+
+
+def nonneg(s):
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{s!r} isn't a whole number")
+    if v < 0:
+        raise argparse.ArgumentTypeError(f"{s!r} is negative")
+    return v
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="metrics", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("report")
+    r.add_argument("--split")
+    r.add_argument("--since")
+    r.add_argument("--github", action="store_true")
+    r.add_argument("--json", action="store_true")
+    o = sub.add_parser("round")
+    o.add_argument("--change", required=True, help="issue number, PR number or branch the round reviewed")
+    o.add_argument("--round", required=True, type=nonneg)
+    o.add_argument("--gating", required=True, type=nonneg)
+    o.add_argument("--other", required=True, type=nonneg)
+    for k in ("confirmed", "rejected", "unresolved", "fix-induced", "tests-added"):
+        o.add_argument(f"--{k}", type=nonneg, default=0)
+    o.add_argument("--classes", default="")
+    o.add_argument("--note", default="")
+    e = sub.add_parser("escaped")
+    e.add_argument("--change", required=True, help="the change the bug got through, or 'unknown'")
+    e.add_argument("--found-by", required=True, choices=FOUND_BY)
+    e.add_argument("--class", dest="cls", default="")
+    e.add_argument("--issue", type=nonneg)
+    e.add_argument("--note", default="")
+    a = ap.parse_args()
+
+    if a.cmd == "report":
+        res = report(a)
+        print(json.dumps(res, indent=2)) if a.json else show(res)
+    elif a.cmd == "round":
+        if a.round < 1:
+            die("--round starts at 1")
+        append({"kind": "round", "change": str(a.change), "round": a.round, "gating": a.gating, "other": a.other,
+                "confirmed": a.confirmed, "rejected": a.rejected, "unresolved": a.unresolved,
+                "fix_induced": a.fix_induced, "tests_added": a.tests_added,
+                "classes": [c.strip().upper() for c in a.classes.split(",") if c.strip()], "note": a.note})
+    else:
+        append({"kind": "escaped", "change": str(a.change), "found_by": a.found_by, "class": a.cls.upper(),
+                "issue": a.issue, "note": a.note})
+
+
+if __name__ == "__main__":
+    main()

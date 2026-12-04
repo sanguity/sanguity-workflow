@@ -118,7 +118,8 @@ code; when it's unclear, log at each component boundary rather than guessing.
    accessibility blocker. Everything else gets one issue each in *Redesign backlog* (#20), labelled `polish`,
    `pre-existing`, `palette`, or `privacy` (a trade-off needing the owner). A data-safety fault that predates the
    round, in a path the round didn't change, goes to the backlog as `pre-existing,safety`. Requirements the
-   reviewer could not verify from the diff come back as their own list, and the lead settles each.
+   reviewer could not verify from the diff come back as their own list, and the lead settles each. Then log the
+   round (see [Measuring](#measuring)).
 6. **Fix with one agent** given the whole list of gating findings, not one agent per finding. Then run one scoped
    re-review: each fix checked, and the code it added attacked.
 7. **Make it a check:** for a confirmed gating bug, write a pattern that matches it and show that it hits the
@@ -140,6 +141,20 @@ for fixes, rebases, CI and merges. When a Fable check's results are in, tell the
   reported head must match the report, and `check-weakened` runs on it.
 - UI reports end with an evidence line saying what produced the evidence and what wasn't tested, e.g.
   "Chromium emulation at 412 and 1400 px, axe, keyboard walk; real touch and a screen reader not tested".
+
+## Measuring
+
+Whether this workflow pays is measured, not assumed. Agents' token use and full browser-check runs come from the
+transcripts on their own. Two things only you can record, with `python3 <this skill's folder>/scripts/metrics`:
+- **After sorting each review round:** `metrics round --change <issue, PR or branch> --round <n> --gating <n>
+  --other <n> --confirmed <n> --rejected <n> --unresolved <n> --fix-induced <n> --tests-added <n> --classes <ids>`.
+  `--fix-induced` counts gating findings in code the previous round's fixes added.
+- **When a bug turns up in merged code:** `metrics escaped --change <the change it got through, or unknown>
+  --found-by owner|dev|review|ci|user --class <id> --issue <n>`.
+
+At the end of a milestone, or every ten changes or so, run `metrics report --split 2026-12-05 --github` and put
+its numbers in the status comment. A step that shows no gain after a fair trial gets proposed for removal: a step
+nobody can show helps costs tokens on every load.
 
 ## Handing off
 

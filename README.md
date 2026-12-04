@@ -4,8 +4,9 @@ A Claude Code plugin that teaches Claude how to work on [Sanguity](https://githu
 take an issue to a merged change with as few wasted tokens and review rounds as possible, and without shipping the
 kinds of bugs Sanguity's reviews have found before.
 
-It holds one skill, `sanguity-workflow:workflow`, plus three reference files and two shell scripts. There's no
-code that runs by itself: no hooks, no background service, no network access.
+It holds one skill, `sanguity-workflow:workflow`, plus three reference files and three scripts. There's no
+code that runs by itself: no hooks and no background service. Nothing goes over the network, except a GitHub
+query when you ask the metrics report for one.
 
 ## What it is, and what it isn't
 
@@ -18,8 +19,8 @@ session can miss it; asking for it by name ("use the Sanguity workflow") settles
 Sanguity's own tests and CI. This plugin repeats the most important of them as reminders and adds the habits
 around them.
 
-**It doesn't change the Sanguity repository.** The two scripts read git history, and `review-package` writes one
-review file outside it. Everything else is guidance for Claude.
+**It doesn't change the Sanguity repository.** The scripts read git history and Claude Code's transcripts; they
+write only a review file and a metrics log, both outside it. Everything else is guidance for Claude.
 
 ## What changes when Claude uses it
 
@@ -98,6 +99,35 @@ Claude commits finished work without asking, writes a changelog entry for user-v
 request only when the owner asks. It asks before redeploying the shared dev install, never tags a release without
 telling the owner first, and leaves a handoff note when a session ends mid-task.
 
+## Outcomes, and how they're measured
+
+The plugin should make Sanguity work cheaper per change **without letting more bugs through**. A faster workflow
+that misses more safety or privacy bugs has failed, whatever its other numbers say.
+
+| Outcome | Measured by | Before the plugin | Target |
+|---|---|---|---|
+| Fewer review rounds | `metrics round`, logged after each round | Redesign 6 took 14 rounds and Redesign 7 took 11, against 3 to 7 earlier (from memory; not logged) | Median 3 or fewer; none past 5 without the owner told |
+| Fixes don't cause new bugs | `--fix-induced` per round after the first | not recorded | 0.5 or fewer per round |
+| Less noise reaching the lead | `--rejected` against all verified findings | one closing check returned 77 gating and 256 other findings, all checked by hand | none set: watch that the verifier rejects false alarms, and that few relayed findings turn out wrong |
+| Repeated bugs become tests | `--tests-added` | not recorded | rising while the same classes stop recurring |
+| Nothing slips past merge | `metrics escaped`; GitHub `bug` issues as a rough proxy | 370 issues labelled `bug` by 2026-12-04 | falling |
+| Cheaper agents | agent transcripts, read automatically | 1,283 agents from 2026-11-17 to 2026-12-04. Median peak context 159k tokens, 18% of agents above 300k. Median fresh tokens 168k. 0.51 full browser-check runs per agent | 5% or fewer above 300k; fewer fresh tokens per agent; about no full browser-check runs by agents (the lead runs it once per combined branch) |
+
+The targets are proposals to test, not facts. They live in `TARGETS` at the top of the `metrics` script, and the
+report marks each number against them. After a milestone, or about ten changes, compare the numbers with the
+baseline. Keep the steps that paid off and remove the ones that didn't.
+
+```sh
+python3 skills/workflow/scripts/metrics report --split 2026-12-05 --github   # before and after the plugin
+python3 skills/workflow/scripts/metrics report --since 2026-11-17            # week by week
+python3 skills/workflow/scripts/metrics report --json                        # for other tools
+```
+
+The token figures:
+- **Peak** is the context at its largest, the number an agent's completion notice reports.
+- **Fresh** is new input plus output. It's the cost that matters.
+- **Processed** adds the cached context that is re-read on every call.
+
 ## Files
 
 | File | When Claude reads it |
@@ -108,8 +138,10 @@ telling the owner first, and leaves a handoff note when a session ends mid-task.
 | [`skills/workflow/design-review.md`](skills/workflow/design-review.md) | When a change touches pages: what "finished" looks like, defaults to reject, how to fix inconsistencies, and three people to walk each task as. |
 | [`skills/workflow/scripts/review-package`](skills/workflow/scripts/review-package) | `BASE HEAD [OUT]`: writes the review file and prints its path. Exits 2 on an unknown commit, a head not built on the base, or an empty range. |
 | [`skills/workflow/scripts/check-weakened`](skills/workflow/scripts/check-weakened) | `BASE [HEAD]`: lists added skips and suppressions, `\|\| true` in CI, new broad `except` blocks in `server/`, deleted test files, removed CI lines, and more assertions removed than added. Exits 1 when it lists anything. |
+| [`skills/workflow/scripts/metrics`](skills/workflow/scripts/metrics) | `report`, `round`, `escaped`: the measurements above. Reads Claude Code's transcripts and, with `--github`, the `gh` CLI. Writes only its log. Python 3, standard library. |
 
-Both are POSIX shell, change nothing in the repository, and can be run by hand from a Sanguity checkout:
+The first two are POSIX shell. All three change nothing in the repository and can be run by hand from a Sanguity
+checkout:
 
 ```sh
 sh skills/workflow/scripts/check-weakened origin/main HEAD
@@ -119,13 +151,15 @@ sh skills/workflow/scripts/review-package origin/main HEAD /tmp/review.md
 ## Configuration
 
 Values that belong to one machine aren't in this repository. Set them where Claude Code runs, for example under
-`"env"` in `~/.claude/settings.json`. Both are optional. Without them, the skill treats the machine as having no
-dev install.
+`"env"` in `~/.claude/settings.json`. All are optional. Without the first two, the skill treats the machine as
+having no dev install.
 
-| Variable | What it is |
-|---|---|
-| `SANGUITY_DEV_DEPLOY` | The command that redeploys the shared dev install. The skill adds the branch name. |
-| `SANGUITY_DEV_URL` | Where the dev install can be reached after a deploy. |
+| Variable | What it is | Default |
+|---|---|---|
+| `SANGUITY_DEV_DEPLOY` | The command that redeploys the shared dev install. The skill adds the branch name. | none |
+| `SANGUITY_DEV_URL` | Where the dev install can be reached after a deploy. | none |
+| `SANGUITY_METRICS_LOG` | Where `metrics` keeps logged review rounds and escaped bugs. | `~/.claude/sanguity-metrics.jsonl` |
+| `SANGUITY_TRANSCRIPTS` | A glob of the Claude Code project folders that hold Sanguity's transcripts. | `~/.claude/projects/-work-sanguity*` |
 
 The commit attribution trailer comes from the session's own instructions, not from this plugin. Decisions the
 owner makes over time are kept in Claude's memory for the project. Where memory and this skill disagree, memory
