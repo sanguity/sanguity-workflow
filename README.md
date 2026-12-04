@@ -24,80 +24,26 @@ write only a review file and a metrics log, both outside it. Everything else is 
 
 ## What changes when Claude uses it
 
-### Before writing code
+The workflow itself is [`SKILL.md`](skills/workflow/SKILL.md). This is its shape; the section numbers are the
+skill's.
 
-- **Sizes the task first.** A wording fix or a one-file bug is done directly, without agents or a plan. A feature
-  is cut into slices (schema, server, UI, docs), each tested and committed before the next. Three or more
-  independent issues go to parallel agents in separate worktrees, combined into one branch, then one closing check.
-  Agents are used only for really parallel work or wide searches, never for a lookup that takes three tool calls.
-- **Keeps a ledger** in its scratchpad for batches and reviews: one line per task (branch, head commit, status) and
-  a line for each decision it makes on the owner's behalf, with the reason and what it costs if wrong. After its
-  context is compacted it trusts the ledger and `git log`, so it doesn't redo finished work. Every decision goes
-  into the final report.
-- **Writes issues** as *Problem / Proposal / Done when*. *Done when* is what review checks against.
-
-### While building
-
-- **Follows Sanguity's firm rules:** fictional data only, health data encrypted, every route role-checked, no
-  markup built from strings, outside requests only through the gateway, numbered schema steps, locked
-  dependencies, no medical advice.
-- **Proves bugs first:** a test that fails on the base commit comes before any fix. For a hard bug it first builds
-  a fast, repeatable pass/fail check (a test, a replayed fictional file, a loop of malformed inputs, `git bisect`)
-  and only then looks for the cause.
-- **Runs a twelve-part self-check** before anyone reviews the change. For each part that applies, it records where
-  it checked, what it fixed, or why the part doesn't apply.
-
-  | Part | What it covers |
-  |---|---|
-  | ACC | Who can reach the code: roles, shared profiles, share links, phone secrets |
-  | ENC | Health data encrypted on disk, kept out of logs, errors and URLs |
-  | IN | Uploads and imports: size limits, unsafe files refused, clear warnings instead of crashes |
-  | OUT | Output escaped for HTML, CSV, PDF and logs |
-  | NET | Outside requests: opt-in, through the gateway, no credentials sent to a redirected host, nothing re-sent after a timeout |
-  | CFG | Two settings that together switch a check off; a missing setting refuses rather than opens |
-  | FAIL | Errors end in refusal; no silent `except` that carries on |
-  | DATA | Deletes and undos reach every copy; interrupted jobs leave nothing behind |
-  | A11Y | Focus, spoken names, announcements, small screens |
-  | DESIGN | Pages checked against the settled design ([design-review.md](skills/workflow/design-review.md)) |
-  | DOC | Docs and the changelog say what the code does today |
-  | TEST | Tests that fail when the fix is removed |
-
-### Before calling it done
-
-- **Runs only the tests the change touches,** plus the few cross-cutting ones that apply. CI runs the full suite.
-- **Proves each test works** by reverting the fix and watching the test fail, then restoring it and watching it
-  pass.
-- **Runs `check-weakened`** before combining or merging, and gives a reason for every skip, ignored failure, broad
-  `except`, deleted test or removed assertion it lists.
-- **Reports in about 40 lines:** what ran with exit codes, each check as pass, fail, not run or blocked, and no
-  "should work". The lead compares each agent's report with `git log` and `git diff --stat` before trusting it. UI
-  reports say what was actually tested (browser emulation, keyboard, axe) and what wasn't (real touch, a screen
-  reader).
-
-### Reviewing
-
-Review rounds are where most of Sanguity's time and tokens have gone, so this is the largest part of the skill:
-
-1. **One review file per round.** `review-package` writes the commits and the diff to one file and refuses a range
-   on the wrong branch. Reviewers read that file instead of exploring the repository.
-2. **Depth follows risk, not size.** Access control, share links, the phone receiver, importers, data changes,
-   deleted checks and changes to CI or test helpers get the deep pass.
-3. **Every finding names its attacker** (anonymous visitor, share-link holder, viewer, admin, author of an imported
-   file…). A finding is dropped when that person could already do what the "exploit" achieves.
-4. **A second agent tries to disprove each finding** before the lead sees it. It confirms a finding only when it
-   can point to where the input comes in, the harmful operation, and the missing defence.
-5. **Sorting:** regressions, data safety, privacy, security and accessibility blockers must be fixed. Everything
-   else becomes a backlog issue.
-6. **One agent fixes the whole list,** followed by one re-review of the fixes and the code they added.
-7. **Repeated bugs become tests,** so the same kind of mistake can't come back.
-8. **A stop rule:** the loop ends when a round finds nothing that must be fixed. After three rounds Claude cuts code
-   rather than adding more checks, and tells the owner if round five still finds something.
-
-### Landing
-
-Claude commits finished work without asking, writes a changelog entry for user-visible changes, and opens a pull
-request only when the owner asks. It asks before redeploying the shared dev install, never tags a release without
-telling the owner first, and leaves a handoff note when a session ends mid-task.
+- **Sizing (§1).** A wording fix or one-file bug is done directly. A feature is cut into slices, each tested and
+  committed before the next. Three or more independent issues go to parallel agents in worktrees, combined into
+  one branch, then one closing check. Batches and reviews keep a ledger of tasks and of every decision made on the
+  owner's behalf, so a compacted session doesn't redo finished work.
+- **Building (§3).** Sanguity's firm rules from CONTRIBUTING.md, repeated as reminders. Bugs are proved first: a
+  test that fails on the base commit before any fix. A twelve-class self-check (access, encryption, input, output,
+  outside requests, settings, failing closed, data safety, accessibility, design, words, tests) is answered class
+  by class before anyone reviews.
+- **Verifying (§4).** Only the tests the change touches, with exit codes captured. Every fix gets revert proof:
+  the fix comes out and its test fails, the fix goes back and the test passes. `check-weakened` runs before any
+  combine or merge, and every hit needs a reason.
+- **Reviewing (§6).** One review file per round, depth that follows risk, every finding naming its actor, a
+  second agent trying to disprove each finding before the lead sees it, one fixer for the whole list, repeated bugs
+  turned into tests, and a stop rule: after three rounds cut code, and tell the owner if round five still gates.
+- **Landing (§5).** Commits without asking, a changelog entry for user-visible changes, pull requests and dev
+  redeploys only when the owner says, never a tag without telling the owner, and a handoff note when a session
+  ends mid-task.
 
 ## Outcomes, and how they're measured
 
@@ -132,7 +78,7 @@ The token figures:
 
 | File | When Claude reads it |
 |---|---|
-| [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md) | Whenever the skill loads. This is the whole workflow, about 150 lines. |
+| [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md) | Whenever the skill loads. This is the whole workflow. |
 | [`skills/workflow/lean-brief.md`](skills/workflow/lean-brief.md) | When briefing a parallel agent: a one-page template, with the report format the agent returns. |
 | [`skills/workflow/review-round.md`](skills/workflow/review-round.md) | When running a review: the reviewer prompt, the findings table and the verifier prompt. |
 | [`skills/workflow/design-review.md`](skills/workflow/design-review.md) | When a change touches pages: what "finished" looks like, defaults to reject, how to fix inconsistencies, and three people to walk each task as. |

@@ -1,10 +1,9 @@
 # Design review for Sanguity pages
 
 The visual direction is settled (direction A, the shared shell, the tokens, the palette). Use this to check a
-change against it, not to propose a new look. Adapted from Impeccable's craft floor, polish, operate and critique
-references, and the frontend-design skill's list of generated-looking defaults.
+change against it, not to propose a new look.
 
-## Mode: always "operate"
+## A quiet tool
 
 Sanguity is a tool people use to get something done, often worried, often older, often on a phone with large
 text. The interface should disappear into the task.

@@ -17,8 +17,8 @@ this skill (sanguity/sanguity-workflow). Sources are in the README.
 | **Batch** | 3+ independent issues | Parallel agents with [lean-brief.md](lean-brief.md), each in its own worktree. Combine into one branch, then one closing check and one browser check. |
 | **Review / closing check** | a milestone, the release bar | §6. One agent per area plus one for grouping and navigation; Fable model. |
 
-Delegate only work that's really parallel, or a search across many files where you need the answer and not the
-file contents. Don't delegate a lookup you could do in three tool calls.
+Delegate only really parallel work, or a wide search where you need the answer and not the files. Never a lookup
+you could do in three tool calls.
 
 **The lead's ledger** (Batch and Review): keep `ledger.md` in the session's scratchpad, never in the repo. Add one
 line per task as it changes (issue, branch, head SHA, status), and record every decision you make for the owner as
@@ -89,8 +89,7 @@ code; when it's unclear, log at each component boundary rather than guessing.
 
 ## 5. Land
 
-- Commit verified work without asking. Subjects say what changed. End with the attribution trailer your
-  session's instructions give. Put `Closes #N` in the body.
+- Commit verified work without asking. Subjects say what changed. Put `Closes #N` in the body.
 - A user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md.
 - Pull requests only when the owner says so. A tested stack is one PR, rebase-merged after one CI run.
   Merge-commit subjects name the PR and any conflict decisions.
@@ -100,20 +99,17 @@ code; when it's unclear, log at each component boundary rather than guessing.
 
 ## 6. Review rounds that converge
 
-1. **Package:** `sh <this skill's folder>/scripts/review-package BASE HEAD [OUT]` writes the commits, files and diff to one file and refuses a
-   range on the wrong branch or an empty one. Reviewers read that file. They look outside the diff only for a
-   named risk, and say which risk.
+1. **Package:** `sh <this skill's folder>/scripts/review-package BASE HEAD [OUT]` writes the commits, files and
+   diff to one file. Reviewers read that file, and look outside the diff only for a named risk.
 2. **Brief** with [review-round.md](review-round.md): the package, the issue's *Done when*, the self-check, but not
    your verdict. Depth scales with risk, not size: auth, share links, the phone receiver, importers, data
    mutation, a deleted check, or changes to CI and test helpers get the deep pass. A "small refactor" in those
    paths counts as risky until shown otherwise. For a deleted guard, run `git log -S` to see whether a fix added it.
 3. **Every finding names its actor:** anonymous, share-link holder, phone-secret holder, viewer, member, admin, or
    the author of an imported file. A finding where that actor already has the power the exploit grants is dropped.
-4. **Verify before relaying:** a fresh agent per batch of about 8 findings tries to disprove each one. It assumes a
-   false alarm, and confirms only with three locations cited: where the input comes from, the harmful operation,
-   and the missing defence. It may reject only with a defence it actually read. It returns confirmed / rejected /
-   unresolved; "couldn't disprove" isn't confirmed. It runs on the finders' model (Fable in a closing check). Only
-   confirmed and unresolved findings reach you, and you still check each one you relay.
+4. **Verify before relaying:** a fresh agent per batch of about 8 findings runs the verifier prompt in
+   [review-round.md](review-round.md), on the finders' model. Only confirmed and unresolved findings reach you,
+   and you still check each one you relay.
 5. **Sort:** gating means a regression in a path the round changed, data safety, privacy, security, or an
    accessibility blocker. Everything else gets one issue each in *Redesign backlog* (#20), labelled `polish`,
    `pre-existing`, `palette`, or `privacy` (a trade-off needing the owner). A data-safety fault that predates the

@@ -45,6 +45,3 @@ FINDINGS: <the batch, about 8>
 PACKAGE: <path>
 OUTPUT: id | verdict | the three cites or the defence | one line why
 ```
-
-The lead checks every confirmed or unresolved finding before acting on it. Each gating finding gets a failing
-test before its fix; each non-gating one goes to the backlog (§6 step 5).
