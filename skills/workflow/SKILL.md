@@ -8,6 +8,10 @@ description: How to do any piece of Sanguity work (sanguity/sanguity) from issue
 One path from issue to merge. Where this skill and a memory disagree, the memory is newer: follow it, and fix
 this skill (sanguity/sanguity-workflow). Sources are in the README.
 
+When the `sanguity-workflow` MCP server is connected, its tools do the steps below that need no judgment: use
+`review_package`, `check_weakened`, `select_tests`, `revert_proof`, `self_check`, `verify_report` and the
+`metrics_*` tools instead of running the scripts or doing the step by hand. Pass `repo` as your checkout or worktree.
+
 ## 1. Size the task
 
 | Size | Examples | How |

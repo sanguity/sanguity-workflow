@@ -4,9 +4,10 @@ A Claude Code plugin that teaches Claude how to work on [Sanguity](https://githu
 take an issue to a merged change with as few wasted tokens and review rounds as possible, and without shipping the
 kinds of bugs Sanguity's reviews have found before.
 
-It holds one skill, `sanguity-workflow:workflow`, plus three reference files and three scripts. There's no
-code that runs by itself: no hooks and no background service. Nothing goes over the network, except a GitHub
-query when you ask the metrics report for one.
+It holds one skill, `sanguity-workflow:workflow`, plus three reference files, three scripts, and an [MCP
+server](#mcp-server) that offers the workflow's deterministic steps as tools. There's no code that runs by itself:
+no hooks, and the server runs only when you start it. Nothing goes over the network, except a GitHub query when
+you ask the metrics report for one, and the server's own local HTTP port.
 
 ## What it is, and what it isn't
 
@@ -19,8 +20,9 @@ session can miss it; asking for it by name ("use the Sanguity workflow") settles
 Sanguity's own tests and CI. This plugin repeats the most important of them as reminders and adds the habits
 around them.
 
-**It doesn't change the Sanguity repository.** The scripts read git history and Claude Code's transcripts; they
-write only a review file and a metrics log, both outside it. Everything else is guidance for Claude.
+**It doesn't change the Sanguity repository.** The scripts and the MCP tools read git history and Claude Code's
+transcripts; they write only a review file and a metrics log, both outside it, and `revert_proof` works in a
+temporary worktree it removes afterwards. Everything else is guidance for Claude.
 
 ## What changes when Claude uses it
 
@@ -85,6 +87,9 @@ The token figures:
 | [`skills/workflow/scripts/review-package`](skills/workflow/scripts/review-package) | `BASE HEAD [OUT]`: writes the review file and prints its path. Exits 2 on an unknown commit, a head not built on the base, or an empty range. |
 | [`skills/workflow/scripts/check-weakened`](skills/workflow/scripts/check-weakened) | `BASE [HEAD]`: lists added skips and suppressions, `\|\| true` in CI, new broad `except` blocks in `server/`, deleted test files, removed CI lines, and more assertions removed than added. Exits 1 when it lists anything. |
 | [`skills/workflow/scripts/metrics`](skills/workflow/scripts/metrics) | `report`, `round`, `escaped`: the measurements above. Reads Claude Code's transcripts and, with `--github`, the `gh` CLI. Writes only its log. Python 3, standard library. |
+| [`sanguity_mcp/`](sanguity_mcp/server.py) | The MCP server: [`tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions, [`server.py`](sanguity_mcp/server.py) serves them on two endpoints. See [MCP server](#mcp-server). |
+| [`tests/test_mcp_server.py`](tests/test_mcp_server.py) | The server's tests: the tools against fixture repositories, both endpoints over HTTP. |
+| [`.mcp.json`](.mcp.json) | Tells Claude Code where the server's `/mcp` endpoint is, so the plugin's tools reach every session and agent once the server runs. |
 
 The first two are POSIX shell. All three change nothing in the repository and can be run by hand from a Sanguity
 checkout:
@@ -92,6 +97,41 @@ checkout:
 ```sh
 sh skills/workflow/scripts/check-weakened origin/main HEAD
 sh skills/workflow/scripts/review-package origin/main HEAD /tmp/review.md
+```
+
+## MCP server
+
+The [determinism audit](DeterminismAudit.md) lists the instructions a machine could do the same way every time.
+The server does them, on the official MCP Python SDK (the `mcp` package, protocol 2026-07-28), over streamable
+HTTP, stateless. One process serves two endpoints:
+
+| Endpoint | For | Tools |
+|---|---|---|
+| `/mcp` | Agents doing Sanguity work. [`.mcp.json`](.mcp.json) points Claude Code here, and subagents inherit it. | `review_package` (§6 step 1, with risk lines and deleted guards), `check_weakened` (§4; a hit with `weakened: <reason>` beside it is excused), `select_tests` (§4, the lookup table), `revert_proof` (§4, in a temporary worktree), `self_check` (§3, the twelve-class template with N/A filled in), `verify_report` (an agent's report against `git log` and `check-weakened`), `metrics_round` (takes the findings and derives the counts), `metrics_escaped`, `metrics_report`, `metrics_next` (what §6 step 8 says to do now) |
+| `/mcp/dev` | Developing and testing this plugin. | All of the above, plus `fixture_repo` (a throwaway repository with a base and head commit, in four scenarios), `run_script` (the scripts raw), `plugin_check` (the checks under [Changing it](#changing-it)), `metrics_log`, `audit_status` (each audit candidate and what implements it), `server_info` |
+
+Every repository tool takes `repo`, the checkout or worktree to work in; without it, `SANGUITY_REPO`. A wrong
+input comes back as a tool error with the reason, never a traceback. `GET /health` answers when the server is up.
+
+Install and run it beside the plugin, on the machine where Claude Code runs:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -e .      # needs Python 3.11 or later
+.venv/bin/sanguity-workflow-mcp --repo ~/work/sanguity   # http://127.0.0.1:8765/mcp and /mcp/dev
+```
+
+`python -m sanguity_mcp` does the same. Claude Code connects to `/mcp` on its own through `.mcp.json`; while the
+server is down it shows the plugin's server as failed, and `/mcp reconnect all` picks it up once started. To use the
+development endpoint in a session, add it by hand:
+
+```sh
+claude mcp add --transport http sanguity-workflow-dev http://127.0.0.1:8765/mcp/dev
+```
+
+The server binds to 127.0.0.1 and the SDK refuses requests whose Host isn't local. Tests:
+
+```sh
+.venv/bin/python -m unittest tests/test_mcp_server.py
 ```
 
 ## Configuration
@@ -106,6 +146,8 @@ having no dev install.
 | `SANGUITY_DEV_URL` | Where the dev install can be reached after a deploy. | none |
 | `SANGUITY_METRICS_LOG` | Where `metrics` keeps logged review rounds and escaped bugs. | `~/.claude/sanguity-metrics.jsonl` |
 | `SANGUITY_TRANSCRIPTS` | A glob of the Claude Code project folders that hold Sanguity's transcripts. | `~/.claude/projects/-work-sanguity*` |
+| `SANGUITY_REPO` | The Sanguity checkout the MCP tools work in when a call names no `repo`. `--repo` sets it. | none |
+| `SANGUITY_MCP_PORT`, `SANGUITY_MCP_HOST` | Where the MCP server listens. `.mcp.json` reads the port too. | `8765`, `127.0.0.1` |
 
 The commit attribution trailer comes from the session's own instructions, not from this plugin. Decisions the
 owner makes over time are kept in Claude's memory for the project. Where memory and this skill disagree, memory
@@ -124,7 +166,8 @@ Code to load it.
 ## Changing it
 
 1. Edit the files, and bump `version` in both `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
-2. Run `claude plugin validate .`, then commit and push.
+2. Run `claude plugin validate .` and the server's tests (or the `plugin_check` tool on `/mcp/dev`), then commit
+   and push.
 3. Wherever it's installed, run `claude plugin marketplace update sanguity-workflow` and
    `claude plugin update sanguity-workflow@sanguity-workflow`, then restart.
 

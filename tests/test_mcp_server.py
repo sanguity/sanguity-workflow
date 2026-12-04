@@ -1,0 +1,333 @@
+"""Tests for the MCP server: the tools against fixture repositories, the two servers' tool lists, and both HTTP endpoints
+served by uvicorn. Run: `python -m unittest tests/test_mcp_server.py` with the project's dependencies installed."""
+import asyncio
+import json
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from mcp import Client  # noqa: E402
+
+from sanguity_mcp import tools as t  # noqa: E402
+from sanguity_mcp.server import DEV_PATH, MAIN_PATH, build_app, build_dev_server, build_main_server  # noqa: E402
+
+DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "audit_status", "server_info"}
+WORKFLOW = {"review_package", "check_weakened", "select_tests", "revert_proof", "self_check", "verify_report",
+            "metrics_round", "metrics_escaped", "metrics_report", "metrics_next"}
+
+GOOD_REPORT = """STATUS: done
+HEAD: {head}   COMMITS: Collapse inner spaces when normalising names
+RAN: python tests/test_x.py exit=0: pass ("fails before" shown on BASE)
+REVERT PROOF: test_inner_spaces red with x.py reverted, green restored; tree clean
+SELF-CHECK: ACC N/A (no route) ENC N/A (no column) IN N/A (no input path) OUT N/A (no output) NET N/A (none)
+  CFG N/A (no settings) FAIL CLEAR server/x.py:9 DATA N/A (no delete) A11Y N/A (no page) DESIGN N/A (no page)
+  DOC N/A (no docs) TEST CLEAR tests/test_x.py:14
+DEVIATIONS: none
+NOTICED, NOT FIXED: none
+NEEDS: nothing
+"""
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+class Fixtures(unittest.TestCase):
+    """One fixture repository per scenario, shared by the tests below."""
+    fx = {}
+
+    @classmethod
+    def setUpClass(cls):
+        for scenario in ("fix", "weakened", "unproved", "clean"):
+            cls.fx[scenario] = t.fixture_repo(scenario)
+        cls.logdir = tempfile.mkdtemp(prefix="metrics-log-")
+        os.environ["SANGUITY_METRICS_LOG"] = os.path.join(cls.logdir, "log.jsonl")
+
+    @classmethod
+    def tearDownClass(cls):
+        for f in cls.fx.values():
+            shutil.rmtree(f["path"], ignore_errors=True)
+        shutil.rmtree(cls.logdir, ignore_errors=True)
+        os.environ.pop("SANGUITY_METRICS_LOG", None)
+
+    def args(self, scenario):
+        f = self.fx[scenario]
+        return dict(base=f["base"], head=f["head"], repo=f["path"])
+
+
+class ToolTests(Fixtures):
+    def test_check_weakened_is_clean_on_a_fix(self):
+        r = t.check_weakened(**self.args("fix"))
+        self.assertTrue(r["clean"], r["output"])
+        self.assertEqual(r["unexcused"], [])
+
+    def test_check_weakened_lists_skip_and_or_true(self):
+        r = t.check_weakened(**self.args("weakened"))
+        self.assertFalse(r["clean"])
+        self.assertTrue(any("unittest.skip" in h for h in r["unexcused"]), r["unexcused"])
+        self.assertTrue(any("|| true" in h for h in r["unexcused"]), r["unexcused"])
+        self.assertIn("need a reason", r["verdict"])
+
+    def test_check_weakened_rejects_unknown_ref(self):
+        with self.assertRaises(t.ToolError):
+            t.check_weakened(base="nope", head="HEAD", repo=self.fx["fix"]["path"])
+
+    def test_select_tests_maps_server_to_test(self):
+        r = t.select_tests(**self.args("fix"))
+        self.assertEqual(r["tests"], ["tests/test_x.py"])
+        self.assertIn("server/x.py changed", r["reasons"]["tests/test_x.py"])
+        self.assertEqual(r["unmapped"], [])
+
+    def test_select_tests_docs_only(self):
+        r = t.select_tests(**self.args("clean"))
+        self.assertEqual(r["tests"], [])  # test_doc_places.py doesn't exist in the fixture
+        self.assertEqual(r["unmapped"], ["docs/database.md"])
+
+    def test_revert_proof_proves_a_fix(self):
+        f = self.fx["fix"]
+        r = t.revert_proof(test_command=f["test_command"], **self.args("fix"))
+        self.assertTrue(r["proved"], r)
+        self.assertEqual(r["reverted"]["exit"], 1)
+        self.assertEqual(r["restored"]["exit"], 0)
+        self.assertTrue(r["line"].startswith("REVERT PROOF:"))
+        self.assertEqual(t.git(Path(f["path"]), "status", "--porcelain"), "")
+        self.assertEqual(t.git(Path(f["path"]), "worktree", "list").count("\n"), 1)
+
+    def test_revert_proof_catches_a_test_that_does_not_bite(self):
+        f = self.fx["unproved"]
+        r = t.revert_proof(test_command=f["test_command"], **self.args("unproved"))
+        self.assertFalse(r["proved"])
+        self.assertTrue(any("doesn't bite" in p for p in r["problems"]), r["problems"])
+
+    def test_revert_proof_needs_a_code_change(self):
+        f = self.fx["fix"]
+        with self.assertRaises(t.ToolError):
+            t.revert_proof(base=f["head"], head=f["head"], repo=f["path"], test_command="true")
+        with self.assertRaises(t.ToolError):
+            t.revert_proof(test_command="  ", **self.args("fix"))
+
+    def test_self_check_template_has_twelve_lines(self):
+        r = t.self_check(**self.args("fix"))
+        lines = r["template"].splitlines()
+        self.assertEqual([ln.split(":")[0] for ln in lines], list(t.CLASSES))
+        self.assertIn("FAIL", r["applies"])
+        self.assertIn("TEST", r["applies"])
+        self.assertIn("A11Y", r["not_applicable"])
+        clean = t.self_check(**self.args("clean"))
+        self.assertIn("DOC", clean["applies"])
+        self.assertIn("TEST", clean["not_applicable"])
+
+    def test_review_package_writes_a_file_with_commits(self):
+        r = t.review_package(**self.args("fix"))
+        self.addCleanup(lambda: os.path.exists(r["path"]) and os.remove(r["path"]))
+        self.assertTrue(os.path.exists(r["path"]), r["path"])
+        self.assertEqual(len(r["commits"]), 1)
+        self.assertIn("Collapse inner spaces", r["commits"][0])
+        text = Path(r["path"]).read_text(encoding="utf-8")
+        self.assertIn("## Diff", text)
+        self.assertEqual(r["risks"], [])
+        weak = t.review_package(**self.args("weakened"))
+        self.addCleanup(lambda: os.path.exists(weak["path"]) and os.remove(weak["path"]))
+        self.assertEqual([x["risk"] for x in weak["risks"]], ["CI"])
+
+    def test_review_package_refuses_an_empty_range(self):
+        f = self.fx["fix"]
+        with self.assertRaises(t.ToolError):
+            t.review_package(base=f["head"], head=f["head"], repo=f["path"])
+
+    def test_verify_report_accepts_a_good_report(self):
+        f = self.fx["fix"]
+        r = t.verify_report(base=f["base"], report=GOOD_REPORT.format(head=f["head"][:12]), repo=f["path"])
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["head"], f["head"])
+        self.assertTrue(r["check_weakened"]["clean"])
+
+    def test_verify_report_names_what_is_wrong(self):
+        f = self.fx["weakened"]
+        bad = GOOD_REPORT.format(head=f["head"][:12]).replace("STATUS: done", "STATUS: finished") \
+            .replace("Collapse inner spaces when normalising names", "Something else") \
+            .replace("FAIL CLEAR server/x.py:9", "FAIL should be fine").replace(" DOC N/A (no docs)", "")
+        r = t.verify_report(base=f["base"], report=bad, repo=f["path"])
+        self.assertFalse(r["ok"])
+        joined = "\n".join(r["problems"])
+        self.assertIn("STATUS must be", joined)
+        self.assertIn("commit not in the report", joined)
+        self.assertIn("hedge", joined)
+        self.assertIn("doesn't answer: DOC", joined)
+        self.assertIn("check-weakened", joined)
+        missing = t.verify_report(base=f["base"], report="STATUS: done\nnothing else", repo=f["path"])
+        self.assertIn("no HEAD: line", missing["problems"])
+
+    def test_metrics_round_next_and_log(self):
+        self.assertIn("No round logged", t.metrics_next("x1")["next"][0])
+        findings = [
+            {"verdict": "confirmed", "gates": True, "class": "ACC", "fix_induced": False},
+            {"verdict": "confirmed", "gates": False, "class": "DOC"},
+            {"verdict": "rejected", "gates": True, "class": "IN"},
+            {"verdict": "unresolved", "gates": True, "class": "DATA"},
+        ]
+        r = t.metrics_round(change="x1", round=1, findings=findings)
+        rec = json.loads(r["logged"].split(": ", 1)[1])
+        self.assertEqual((rec["gating"], rec["other"], rec["confirmed"], rec["rejected"], rec["unresolved"]), (1, 1, 2, 1, 1))
+        self.assertEqual(rec["classes"], ["ACC"])
+        self.assertIn("round 2", r["next"][0])
+        t.metrics_round(change="x1", round=2, gating=1, other=0, classes="ACC")
+        nxt = t.metrics_next("x1")["next"]
+        self.assertTrue(any("ACC" in x and "two" not in x for x in nxt) or any("rounds 1 and 2" in x for x in nxt), nxt)
+        t.metrics_round(change="x1", round=3, gating=2, other=0)
+        self.assertTrue(any("remove-surface" in x for x in t.metrics_next("x1")["next"]))
+        t.metrics_round(change="x1", round=5, gating=1, other=0)
+        self.assertTrue(any("tell the owner" in x for x in t.metrics_next("x1")["next"]))
+        t.metrics_round(change="x1", round=6, gating=0, other=3)
+        self.assertIn("Stop", t.metrics_next("x1")["next"][0])
+        e = t.metrics_escaped(change="x1", found_by="user", cls="data", issue=7)
+        self.assertIn('"kind": "escaped"', e["logged"])
+        with self.assertRaises(t.ToolError):
+            t.metrics_escaped(change="x1", found_by="nobody")
+        log = t.metrics_log(last=2)
+        self.assertEqual(log["total"], 6)
+        self.assertEqual(log["records"][-1]["kind"], "escaped")
+
+    def test_metrics_report_json(self):
+        r = t.metrics_report(split="2026-12-05")
+        self.assertEqual(r["split"], "2026-12-05")
+        self.assertIn("agents", r)
+
+    def test_plugin_check_passes_here(self):
+        r = t.plugin_check()
+        self.assertEqual(r["problems"], [])
+        self.assertTrue(r["ok"])
+
+    def test_audit_status_lists_every_candidate(self):
+        r = t.audit_status()
+        ids = [x["id"] for x in r["items"]]
+        self.assertIn("H1", ids)
+        self.assertIn("L7", ids)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(x["status"] != "unknown" for x in r["items"]), r["items"])
+
+    def test_run_script_refuses_unknown_name(self):
+        with self.assertRaises(t.ToolError):
+            t.run_script("rm", ["-rf"], self.fx["fix"]["path"])
+        r = t.run_script("check-weakened", [self.fx["fix"]["base"]], self.fx["fix"]["path"])
+        self.assertEqual(r["exit"], 0)
+
+    def test_repo_is_required(self):
+        old = os.environ.pop("SANGUITY_REPO", None)
+        try:
+            with self.assertRaises(t.ToolError):
+                t.resolve_repo(None)
+        finally:
+            if old:
+                os.environ["SANGUITY_REPO"] = old
+
+
+class ServerTests(Fixtures):
+    def test_main_and_dev_tool_lists(self):
+        async def go():
+            async with Client(build_main_server()) as c:
+                main = {x.name for x in (await c.list_tools()).tools}
+            async with Client(build_dev_server()) as c:
+                dev = {x.name for x in (await c.list_tools()).tools}
+            return main, dev
+        main, dev = run(go())
+        self.assertEqual(main, WORKFLOW)
+        self.assertEqual(dev, WORKFLOW | DEV_ONLY)
+
+    def test_tool_errors_are_results_not_crashes(self):
+        async def go():
+            async with Client(build_main_server()) as c:
+                r = await c.call_tool("check_weakened", {"base": "nope", "head": "HEAD", "repo": self.fx["fix"]["path"]})
+                self.assertTrue(r.is_error)
+                self.assertIn("no such commit", r.content[0].text)
+                ok = await c.call_tool("select_tests", self.args("fix"))
+                self.assertFalse(ok.is_error)
+                self.assertEqual(ok.structured_content["tests"], ["tests/test_x.py"])
+        run(go())
+
+    def test_annotations_and_schemas(self):
+        async def go():
+            async with Client(build_dev_server()) as c:
+                tools = {x.name: x for x in (await c.list_tools()).tools}
+            self.assertTrue(tools["check_weakened"].annotations.read_only_hint)
+            self.assertFalse(tools["metrics_round"].annotations.read_only_hint)
+            self.assertIn("base", tools["revert_proof"].input_schema["required"])
+            self.assertTrue(all(x.description for x in tools.values()), [n for n, x in tools.items() if not x.description])
+        run(go())
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class HttpTests(Fixtures):
+    """Both endpoints over real HTTP, served by uvicorn in a thread."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        import uvicorn
+        cls.port = free_port()
+        cls.server = uvicorn.Server(uvicorn.Config(build_app(), host="127.0.0.1", port=cls.port, log_level="warning"))
+        cls.thread = threading.Thread(target=cls.server.run, daemon=True)
+        cls.thread.start()
+        for _ in range(100):
+            if cls.server.started:
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("uvicorn didn't start")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.should_exit = True
+        cls.thread.join(timeout=10)
+        super().tearDownClass()
+
+    def url(self, path):
+        return f"http://127.0.0.1:{self.port}{path}"
+
+    def test_both_endpoints_serve_their_tools(self):
+        async def go():
+            async with Client(self.url(MAIN_PATH)) as c:
+                main = {x.name for x in (await c.list_tools()).tools}
+                r = await c.call_tool("self_check", self.args("fix"))
+                self.assertEqual(len(r.structured_content["template"].splitlines()), 12)
+            async with Client(self.url(DEV_PATH)) as c:
+                dev = {x.name for x in (await c.list_tools()).tools}
+                info = (await c.call_tool("server_info", {})).structured_content
+            return main, dev, info
+        main, dev, info = run(go())
+        self.assertEqual(main, WORKFLOW)
+        self.assertEqual(dev, WORKFLOW | DEV_ONLY)
+        self.assertEqual(set(info["endpoints"]), {MAIN_PATH, DEV_PATH})
+        self.assertEqual(set(info["dev_only"]), DEV_ONLY)
+
+    def test_health_and_unknown_path(self):
+        import urllib.request
+        with urllib.request.urlopen(self.url("/health")) as r:
+            body = json.loads(r.read())
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["endpoints"], [MAIN_PATH, DEV_PATH])
+        try:
+            urllib.request.urlopen(self.url("/mcp/other")).close()
+        except urllib.error.HTTPError as e:
+            e.close()
+            self.assertEqual(e.code, 404)
+        else:
+            self.fail("/mcp/other should be 404")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sanguity-workflow-mcp"
+version = "0.4.0"
+description = "The Sanguity workflow's deterministic steps as an MCP server (streamable HTTP, /mcp and /mcp/dev)."
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=2.3,<3",
+  "uvicorn>=0.30",
+]
+
+[project.scripts]
+sanguity-workflow-mcp = "sanguity_mcp.server:main"
+
+[tool.setuptools]
+packages = ["sanguity_mcp"]

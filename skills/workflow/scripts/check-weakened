@@ -12,9 +12,10 @@ say() { printf '%s\n' "$1"; hits=1; }
 
 # Added lines matching a pattern, as "path: line".
 added() {
-  git diff -U0 "$base" "$head" -- "${2:-.}" | awk -v re="$1" '
+  # The pattern goes through the environment: `awk -v` would eat its backslashes and break the regexp.
+  git diff -U0 "$base" "$head" -- "${2:-.}" | re="$1" awk '
     /^\+\+\+ / { f = substr($0, 7); next }
-    /^\+/ && $0 ~ re { print f ": " substr($0, 2) }'
+    /^\+/ && $0 ~ ENVIRON["re"] { print f ": " substr($0, 2) }'
 }
 
 skips=$(added 'unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|pytest\.mark\.(skip|xfail)|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]')

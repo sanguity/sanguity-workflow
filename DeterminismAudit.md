@@ -126,3 +126,27 @@ These need judgment. A script would only add false confidence.
 
 After each step, delete or shorten the instruction it replaces. Leaving both in place defeats the point of the
 audit.
+
+## 7. What 0.4.0 did: the MCP server
+
+The candidates that are scripts became tools on an MCP server (`sanguity_mcp/`, README → MCP server), so an agent
+calls them instead of reading a passage and running a command. The dev endpoint's `audit_status` tool prints this
+table from the live code.
+
+| Done as a tool | Where it stops |
+|---|---|
+| H1 `revert_proof` | Choosing the test is still the author's. |
+| H2 `select_tests` | The table is code; a path with no test is reported as unmapped. |
+| H7 `verify_report` | Says what disagrees with git or the brief's shape; whether the work is good is still the lead's. |
+| H8 `metrics_round` from findings, `metrics_next` | The next approach is still a choice. |
+| M5 risk lines and deleted guards in `review_package` | |
+| M6 `self_check` | CLEAR or FIXED is still the author's answer. |
+| M9 `check_weakened` excuses a hit with `weakened: <reason>` beside it | The JavaScript patterns are not added yet. |
+| L6 `plugin_check` on `/mcp/dev` | |
+
+H3 to H6, H9 and L7 are hooks and permission rules; they belong in Sanguity's committed `.claude/settings.json`,
+not in this server. M1 to M4 and M10 are tests in Sanguity. M7, M8, L1, L2, L4 and L5 are not done.
+
+A side finding from building it: `check-weakened` passed its regular expressions to `awk -v`, which strips
+backslashes, so the broad-`except` check failed with a fatal awk error on any `server/` diff. The pattern now goes
+through the environment. The fixture repository the dev endpoint builds caught it.
