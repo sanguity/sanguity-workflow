@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "sanguity-workflow",
+  "description": "The Sanguity workflow plugin.",
+  "owner": {
+    "name": "Sanguity",
+    "url": "https://github.com/sanguity"
+  },
+  "plugins": [
+    {
+      "name": "sanguity-workflow",
+      "version": "0.2.2",
+      "source": "./",
+      "description": "How work on Sanguity goes from issue to merge."
+    }
+  ]
+}

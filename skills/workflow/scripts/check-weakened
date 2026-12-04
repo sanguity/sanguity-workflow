@@ -1,0 +1,50 @@
+#!/bin/sh
+# check-weakened BASE [HEAD]
+# Lists what a diff does that can turn a check green, or hide a failure, without fixing anything: skips and
+# suppressions added, broad excepts added, test files or CI steps removed, more assertions removed than added in
+# tests/. Each hit needs a reason (a comment beside it, or a line in the report), or it is a blocking finding.
+# Exit 1 when there are hits, 0 when none. Local only: no network, no hooks.
+set -eu
+[ $# -ge 1 ] || { echo "usage: check-weakened BASE [HEAD]" >&2; exit 2; }
+base=$1 head=${2:-HEAD}
+hits=0
+say() { printf '%s\n' "$1"; hits=1; }
+
+# Added lines matching a pattern, as "path: line".
+added() {
+  git diff -U0 "$base" "$head" -- "${2:-.}" | awk -v re="$1" '
+    /^\+\+\+ / { f = substr($0, 7); next }
+    /^\+/ && $0 ~ re { print f ": " substr($0, 2) }'
+}
+
+skips=$(added 'unittest\.skip|skipTest|skipIf|skipUnless|expectedFailure|pytest\.mark\.(skip|xfail)|# *type: *ignore|# *nosec|# *pragma: *no cover|continue-on-error|if: *false|--no-verify|eslint-disable|# *noqa: *S[0-9]')
+[ -z "$skips" ] || say "Skips or suppressions added:
+$skips
+"
+
+cont=$(added '\|\| *true' .github/)
+[ -z "$cont" ] || say "CI commands whose failure is ignored (|| true):
+$cont
+"
+
+broad=$(added 'except *(\(.*)?(Exception|BaseException)|except *:' server/)
+[ -z "$broad" ] || say "Broad excepts added in server/ (each must refuse, or say why carrying on is safe):
+$broad
+"
+
+gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- tests/)
+[ -z "$gone" ] || say "Test files deleted:
+$gone
+"
+
+ci=$(git diff -U0 "$base" "$head" -- .github/workflows/ | grep -E '^-[^-].*(run:|python )' || true)
+[ -z "$ci" ] || say "CI lines removed (check each still runs somewhere):
+$ci
+"
+
+minus=$(git diff -U0 "$base" "$head" -- tests/ | grep -cE '^-[^-].*(self\.assert|assert |expect\()' || true)
+plus=$(git diff -U0 "$base" "$head" -- tests/ | grep -cE '^\+[^+].*(self\.assert|assert |expect\()' || true)
+[ "$minus" -le "$plus" ] || say "More assertions removed than added in tests/: -$minus +$plus (a loosened or dropped check?)"
+
+[ $hits -eq 1 ] || echo "check-weakened: nothing found in $base..$head"
+exit $hits

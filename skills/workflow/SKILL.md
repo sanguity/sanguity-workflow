@@ -1,0 +1,148 @@
+---
+name: workflow
+description: How to do any piece of Sanguity work (sanguity/sanguity) from issue to merge, efficiently: sizing the task, the project's firm rules, a Sanguity-specific self-check, targeted tests with proof they bite, independent review rounds that converge, briefing parallel agents lean, and landing (commits, changelog, PRs, dev, tags). Use at the start of any Sanguity fix, feature, batch of issues, review or closing check, and when briefing an agent for one. Not for the website repo (sanguity/sanguity.com).
+---
+
+# Sanguity workflow
+
+One path from issue to merge. Where this skill and a memory disagree, the memory is newer: follow it, and fix
+this skill (sanguity/sanguity-workflow). Sources are in the README.
+
+## 1. Size the task
+
+| Size | Examples | How |
+|---|---|---|
+| **Small** | a wording fix, one bug in one file | Do it yourself: no agents, no plan. §3–§5. |
+| **Feature** | one issue, several files | Read the issue's *Done when*. Slice it (schema → server → UI → docs); test and commit each slice before the next. |
+| **Batch** | 3+ independent issues | Parallel agents with [lean-brief.md](lean-brief.md), each in its own worktree. Combine into one branch, then one closing check and one browser check. |
+| **Review / closing check** | a milestone, the release bar | §6. One agent per area plus one for grouping and navigation; Fable model. |
+
+Delegate only work that's really parallel, or a search across many files where you need the answer and not the
+file contents. Don't delegate a lookup you could do in three tool calls.
+
+**The lead's ledger** (Batch and Review): keep `ledger.md` in the session's scratchpad, never in the repo. Add one
+line per task as it changes (issue, branch, head SHA, status), and record every decision you make for the owner as
+`Ruling: <what> — <why> — <cost if wrong>`. After a context compaction, trust the ledger and `git log`, not your
+recollection, and never re-dispatch a task the ledger lists as done. The final report lists every Ruling.
+
+New issues use **Problem / Proposal / Done when**. *Done when* is what review checks against.
+
+## 2. Find the code
+
+- The map is in README → Development, `docs/database.md` (tables, encrypted columns, what a delete removes) and
+  `docs/importers.md`. CONTRIBUTING.md → "Run the tests" says which test file covers what.
+- If `graphify-out/` exists, ask the graph first (`query_graph`, `affected`). Don't build one for a single task.
+- Read the code a change calls, not only the lines it edits.
+
+## 3. Build
+
+**Firm rules** (CONTRIBUTING.md; tests enforce most of them, so this list is a reminder, not the guard):
+fictional data only · anything health-related is encrypted (`atrest.FIELDS`, or listed as plain on purpose) ·
+every route has its session dependency and a least-role `need()`, and goes in `test_security_refresh.py` and
+docs/security-review.md · `el()` and `textContent`, never `innerHTML`, no inline script · outside requests only
+through `server/net.py` and only when opted in · a schema change is a new numbered `SCHEMA` step plus
+docs/database.md, with numbers assigned up front for parallel sessions · dependencies only via `requirements*.in`
+plus `uv pip compile` · a new test file goes in check.yml (except `test_importer_*`) · no medical advice ·
+prefer removing surface to adding guards.
+
+**Bugs are prove-it:** the test fails on the base commit before you fix anything. Server tests always; browser
+checks only when they guard a bug.
+
+**Hard bugs:** build a fast, deterministic pass/fail signal before forming any theory. That signal is the main
+work. In order of preference: a failing test at the right seam; a replay of a minimal fictional file or payload;
+a loop that feeds malformed input; `git bisect run`. Pin the time and seeds. Find the root cause before changing
+code; when it's unclear, log at each component boundary rather than guessing.
+
+**Self-check before review.** For every class that applies to the diff, answer `CLEAR file:line`, `FIXED` or
+`N/A (why)`. Reviewers sweep the same list.
+
+| Id | Class | Check |
+|---|---|---|
+| ACC | Access | Route dependency + least-role `need()`. A profile not shared with you reads as not found, admins included. Share links, calendar feeds and phone secrets are scoped to one profile and revocable. |
+| ENC | At rest and in logs | Health text encrypted on disk and in the DB. Nothing health-related in logs, errors or URLs. The activity log records only what it was designed to record. |
+| IN | Untrusted input | Uploads, imports, phone and watch payloads, FHIR, settings files: size cap before read, unsafe paths and zips refused, one parser per input, a malformed input gives a warning (never a 500 or a half-finished import), stable source keys. |
+| OUT | Output | Each output escaped for its format: HTML via `el()`, CSV, PDF text, log lines, filenames in headers. |
+| NET | Outside requests | Only through `net.py`, only when opted in. Credentials never follow a redirect to another host. A request that timed out after it was sent has an unknown outcome and is never sent again. |
+| CFG | Settings | Two reasonable settings must not combine to bypass ACC, NET or ENC; derive the pairs from the guard conditions in the code. A missing or unreadable setting means refusal, not a default that opens something. Know which wins: the settings file or the default. |
+| FAIL | Fail closed | An exception, empty list or bad parse ends in refusal or nothing written. "Done" is shown only after the write succeeded. Every new broad `except`, `or default` and `pass` either refuses or says beside it why carrying on is safe. |
+| DATA | Data safety | Delete and undo reach every copy (raw files, phone data, exports, backups). Ids never reused. State recorded only after the action. An interrupted background job leaves nothing behind. |
+| A11Y | Accessibility | Focus kept and visible, spoken name contains the visible text, changes announced, works at 375/412 px, axe passes in browser_check. |
+| DESIGN | Interface | Pages that change: the checks in [design-review.md](design-review.md). |
+| DOC | Words | Docs, help text and CHANGELOG say what the code does today. No advice wording. |
+| TEST | Tests bite | A negative case, an assertion that something was collected, revert proof (§4). Importer or normaliser diffs get one property-style test: never raises (a warning instead), the same twice, or read back unchanged. |
+
+## 4. Verify
+
+- Run only the test files the diff touches, plus these when they apply: `test_security_refresh.py` (routes,
+  columns), `test_css_tokens.py` and `test_palette.py` (any `www/css` change), `test_doc_places.py` (docs naming
+  app places), `test_ci_changes.py` (check.yml). CI judges the full suite.
+- Capture the exit code; never pipe a test run into `tail` or `grep` and act on what's left:
+  `python tests/test_x.py > "$SCRATCH/x.log" 2>&1; echo exit=$?`.
+- **Revert proof** for every fix and new guard: revert just the fix and watch its test fail. Then restore it, watch
+  it pass, and confirm `git status` shows only your intended files. A test that passes with the fix reverted is a
+  finding.
+- UI: `python tests/browser_check.py --part records|views|pages` for the affected part. Agents run only their own
+  new checks. The lead runs the three parts once per combined branch, as three background jobs. Screenshots only
+  where layout changed, at 412 and 1400 px.
+- **Before combining or merging:** run `sh <this skill's folder>/scripts/check-weakened BASE HEAD`. Every hit
+  needs a reason; one without a reason is a blocking finding. Never weaken a check to get green.
+
+## 5. Land
+
+- Commit verified work without asking. Subjects say what changed. End with the attribution trailer your
+  session's instructions give. Put `Closes #N` in the body.
+- A user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md.
+- Pull requests only when the owner says so. A tested stack is one PR, rebase-merged after one CI run.
+  Merge-commit subjects name the PR and any conflict decisions.
+- Redeploying dev (`$SANGUITY_DEV_DEPLOY [branch]`; dev is then at `$SANGUITY_DEV_URL`) changes a shared install:
+  ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
+- **Never tag or release without stopping to tell the owner**, even when the release bar is met.
+
+## 6. Review rounds that converge
+
+1. **Package:** `sh <this skill's folder>/scripts/review-package BASE HEAD [OUT]` writes the commits, files and diff to one file and refuses a
+   range on the wrong branch or an empty one. Reviewers read that file. They look outside the diff only for a
+   named risk, and say which risk.
+2. **Brief** with [review-round.md](review-round.md): the package, the issue's *Done when*, the self-check, but not
+   your verdict. Depth scales with risk, not size: auth, share links, the phone receiver, importers, data
+   mutation, a deleted check, or changes to CI and test helpers get the deep pass. A "small refactor" in those
+   paths counts as risky until shown otherwise. For a deleted guard, run `git log -S` to see whether a fix added it.
+3. **Every finding names its actor:** anonymous, share-link holder, phone-secret holder, viewer, member, admin, or
+   the author of an imported file. A finding where that actor already has the power the exploit grants is dropped.
+4. **Verify before relaying:** a fresh agent per batch of about 8 findings tries to disprove each one. It assumes a
+   false alarm, and confirms only with three locations cited: where the input comes from, the harmful operation,
+   and the missing defence. It may reject only with a defence it actually read. It returns confirmed / rejected /
+   unresolved; "couldn't disprove" isn't confirmed. It runs on the finders' model (Fable in a closing check). Only
+   confirmed and unresolved findings reach you, and you still check each one you relay.
+5. **Sort:** gating means a regression in a path the round changed, data safety, privacy, security, or an
+   accessibility blocker. Everything else gets one issue each in *Redesign backlog* (#20), labelled `polish`,
+   `pre-existing`, `palette`, or `privacy` (a trade-off needing the owner). A data-safety fault that predates the
+   round, in a path the round didn't change, goes to the backlog as `pre-existing,safety`. Requirements the
+   reviewer could not verify from the diff come back as their own list, and the lead settles each.
+6. **Fix with one agent** given the whole list of gating findings, not one agent per finding. Then run one scoped
+   re-review: each fix checked, and the code it added attacked.
+7. **Make it a check:** for a confirmed gating bug, write a pattern that matches it and show that it hits the
+   original. Widen it one step at a time, stopping when most matches are noise. Keep it as a test in `tests/`.
+   The same class turning up in two rounds always becomes a test.
+8. **Stop** when a round finds nothing that gates. After round 3, do a remove-surface pass before round 4, and tell
+   the owner if round 5 still gates. The same class failing two rounds in a row means changing approach or model.
+
+**Models:** Fable for closing checks, their verifiers, and re-reviews of security fixes (`model: 'fable'`). Opus
+for fixes, rebases, CI and merges. When a Fable check's results are in, tell the owner it's time to switch back.
+
+## Reports
+
+- About 40 lines at most: head SHA, what ran with exit codes, the self-check, deviations, and what you noticed but
+  didn't fix (it goes to the backlog, not into the next brief). Name files and SHAs instead of pasting output.
+- Each check is **pass, fail, not run, or blocked**, with the reason. No "should", "probably" or "looks fine"
+  about something that could have been run.
+- **The lead checks agents' claims** before combining: `git log --oneline BASE..HEAD` and `git diff --stat` on the
+  reported head must match the report, and `check-weakened` runs on it.
+- UI reports end with an evidence line saying what produced the evidence and what wasn't tested, e.g.
+  "Chromium emulation at 412 and 1400 px, axe, keyboard walk; real touch and a screen reader not tested".
+
+## Handing off
+
+When a session ends mid-work, leave a short note where the next session will find it: the status comment on the
+tracking issue, or the ledger. Include the state, links to the issues, branches and SHAs (link, don't copy), the
+open Rulings, the next step and the skills to load. Never include secrets.
