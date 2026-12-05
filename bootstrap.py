@@ -14,14 +14,15 @@ it runs before anything is installed. Every step is safe to run again.
                                            .agents/skills, for agents other than Claude Code. A new git worktree
                                            doesn't get them (or the configs): pass it as --repo, or --all-worktrees
 
-Clients (NAME): claude, copilot (both read .mcp.json and use the HTTP server, so it must be running), codex, gemini,
-cursor, antigravity (each gets a project config that launches the server over stdio itself; nothing needs to keep
-running). Those configs hold this machine's paths: they are git-ignored here, and when the Sanguity checkout is known
-they are written there too, never over a file git tracks, and one bootstrap creates is listed in its .git/info/exclude.
-When git fails in the checkout (e.g. "dubious ownership"), nothing is written there.
+Clients (NAME): claude, copilot (both read .mcp.json and use the HTTP server, so it must be running), antigravity,
+codex, gemini, cursor (each gets a project config that launches the server over stdio itself; nothing needs to keep
+running). The Antigravity CLI (agy) is antigravity, though it runs Gemini; gemini is Gemini CLI, for a Gemini API key
+or Gemini Code Assist. Those configs hold this machine's paths: they are git-ignored here, and when the Sanguity
+checkout is known they are written there too, never over a file git tracks, and one bootstrap creates is listed in its
+.git/info/exclude. When git fails in the checkout (e.g. "dubious ownership"), nothing is written there.
 
 --repo is the Sanguity checkout the tools work in when a call names none. It is remembered in .sanguity-mcp/state.json.
-Without it, a sibling folder named `sanguity` that is a git checkout is used, if there is one.
+Without it, $SANGUITY_REPO, then the remembered one, then a sibling folder named `sanguity` that is a git checkout.
 """
 from __future__ import annotations
 
@@ -47,13 +48,13 @@ LOG = STATE_DIR / "server.log"
 NAME = "sanguity-workflow"
 DEV_NAME = "sanguity-workflow-dev"
 DEFAULT_PORT = 8765
-CLIENTS = ("claude", "copilot", "codex", "gemini", "cursor", "antigravity")
-CLIENT_CLIS = {"claude": "claude", "codex": "codex", "gemini": "gemini", "cursor": "cursor", "antigravity": "agy",
+CLIENTS = ("claude", "antigravity", "copilot", "codex", "gemini", "cursor")
+CLIENT_CLIS = {"claude": "claude", "antigravity": "agy", "codex": "codex", "gemini": "gemini", "cursor": "cursor",
                "copilot (VS Code)": "code"}
-# Skills other agents load from <workspace>/.agents/skills (Codex, Antigravity). Claude Code gets them from the plugin.
+# Skills other agents load from <workspace>/.agents/skills (Antigravity, Codex). Claude Code gets them from the plugin.
 PORTABLE_SKILLS = {"workflow": "sanguity-workflow", "post-mortem": "sanguity-post-mortem"}
 SKILL_MARKER = ".installed-by-sanguity-workflow"
-STDIO_CLIENTS = ("codex", "gemini", "cursor", "antigravity")
+STDIO_CLIENTS = ("antigravity", "codex", "gemini", "cursor")
 WINDOWS = os.name == "nt"
 
 
@@ -266,9 +267,9 @@ def worktrees(repo: Path) -> list[Path]:
 
 
 WORKTREE_NOTE = ("New git worktrees of the checkout don't get these: run `python bootstrap.py skills --repo <worktree>` "
-                 "(or `skills --all-worktrees`), and copy the checkout's agent config (.codex/config.toml, .gemini/settings.json, "
-                 ".cursor/mcp.json, .agents/mcp_config.json) into it, or put those entries in your agent's user-level "
-                 "config. Those configs name the main checkout as SANGUITY_REPO, so an agent in a worktree must pass "
+                 "(or `skills --all-worktrees`), and copy the checkout's agent config (.agents/mcp_config.json, "
+                 ".codex/config.toml, .gemini/settings.json, .cursor/mcp.json) into it, or put those entries in your "
+                 "agent's user-level config. Those configs name the main checkout as SANGUITY_REPO, so an agent in a worktree must pass "
                  "`repo` on each tool call.")
 
 
@@ -590,14 +591,14 @@ def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT) -> list
     return out
 
 
-STDIO_CONFIG = {"codex": ".codex/config.toml", "gemini": ".gemini/settings.json", "cursor": ".cursor/mcp.json",
-                "antigravity": ".agents/mcp_config.json"}
+STDIO_CONFIG = {"antigravity": ".agents/mcp_config.json", "codex": ".codex/config.toml",
+                "gemini": ".gemini/settings.json", "cursor": ".cursor/mcp.json"}
 STDIO_NEXT = {
+    "antigravity": "Start agy (or `agy -p`) in that folder; `agy` lists the servers with /mcp.",
     "codex": "Codex reads project config only for trusted projects: trust the folder when Codex asks, or copy the "
              "block into ~/.codex/config.toml.",
     "gemini": "AGENTS.md is set as context where no context file was named. Restart Gemini CLI.",
     "cursor": "Enable them under Cursor Settings, MCP.",
-    "antigravity": "Start agy (or `agy -p`) in that folder; `agy` lists the servers with /mcp.",
 }
 
 
@@ -672,7 +673,7 @@ def cmd_setup(a) -> None:
             say(line)
     else:
         say("5. No --client given. Claude Code and Copilot already read .mcp.json; for others run "
-            "`python bootstrap.py connect codex|gemini|cursor|antigravity`.")
+            "`python bootstrap.py connect antigravity|codex|gemini|cursor`.")
     say("")
     say(done_line(port(a), skills))
 

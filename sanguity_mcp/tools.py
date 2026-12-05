@@ -700,6 +700,53 @@ def run_validate(timeout: int = 180) -> dict[str, Any]:
             "output": _tail(r.stdout.strip(), 2500) if r.returncode else ""}
 
 
+def heading_slugs(markdown: str) -> set[str]:
+    """The anchors GitHub gives a file's headings: lower case, inline code and links reduced to their text, everything
+    but letters, digits, spaces, hyphens and underscores dropped, spaces turned into hyphens, repeats numbered -1, -2.
+    Headings inside code fences don't count."""
+    slugs: set[str] = set()
+    seen: dict[str, int] = {}
+    fence = None
+    for line in markdown.splitlines():
+        m = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if m:
+            mark = m.group(1)[0]
+            fence = None if fence == mark else (fence or mark)
+            continue
+        if fence:
+            continue
+        h = re.match(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$", line)
+        if not h:
+            continue
+        text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", h.group(1))  # [text](url) -> text
+        text = re.sub(r"[`*]", "", text).strip().lower()
+        slug = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE).replace(" ", "-")
+        n = seen.get(slug, 0)
+        seen[slug] = n + 1
+        slugs.add(slug if n == 0 else f"{slug}-{n}")
+    return slugs
+
+
+def broken_anchors(md: Path, text: str) -> list[str]:
+    """Links in `md` to a heading, in itself (#slug) or in another markdown file (file.md#slug), whose heading isn't
+    there. Links into code fences' text are links too only outside the fences, like GitHub renders them."""
+    out = []
+    body = re.sub(r"(?ms)^\s{0,3}(`{3,}|~{3,}).*?^\s{0,3}\1", "", text)  # links inside fences aren't links
+    cache: dict[Path, set[str]] = {}
+    for target, anchor in re.findall(r"\]\(([^)#\s]*)#([^)\s]+)\)", body):
+        if "://" in target:
+            continue
+        f = (md.parent / target) if target else md
+        if f.suffix.lower() != ".md" or not f.is_file():
+            continue  # a missing file is reported by the file check
+        if f not in cache:
+            cache[f] = heading_slugs(f.read_text(encoding="utf-8"))
+        if anchor.lower() not in cache[f]:
+            rel = md.relative_to(PLUGIN_ROOT)
+            out.append(f"{rel} links to a heading that isn't there: {target}#{anchor}")
+    return out
+
+
 def crlf_files(root: Path) -> list[str]:
     """Tracked text files with CRLF in the working tree or the index. Empty outside a git checkout (an installed
     plugin has no .git)."""
@@ -757,14 +804,17 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
             problems.append(f"{rel}: name {name.group(1)!r} doesn't match the file name")
         if md in agents and not fm.group(2).strip():
             problems.append(f"{rel} has no body (the agent's instructions)")
-    for md in sorted((PLUGIN_ROOT / "skills").rglob("*.md")) + agents + [PLUGIN_ROOT / "README.md"]:
+    docs = sorted((PLUGIN_ROOT / "skills").rglob("*.md")) + agents + [PLUGIN_ROOT / n for n in ("README.md", "AGENTS.md")]
+    for md in docs:
         if not md.exists():
             continue
-        for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", md.read_text(encoding="utf-8")):
+        text = md.read_text(encoding="utf-8")
+        for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):
             if "://" in link or link.startswith("mailto:"):
                 continue
             if not (md.parent / link).exists():
                 problems.append(f"{md.relative_to(PLUGIN_ROOT)} links to a missing file: {link}")
+        problems += broken_anchors(md, text)
     sh = shutil.which("sh")
     for s in ("review-package", "check-weakened"):
         if sh:

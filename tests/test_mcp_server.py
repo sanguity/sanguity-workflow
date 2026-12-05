@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -214,6 +215,25 @@ class ToolTests(Fixtures):
         sp.run(["git", "-C", str(d), "add", "-A"], check=True)
         self.assertEqual(t.crlf_files(d), ["bad.txt"])
         self.assertEqual(t.crlf_files(d / "not-a-repo"), [])
+
+    def test_heading_slugs_follow_github(self):
+        md = "# Top\n## How it fits together\n### `review_package` (§6)\n## Outcomes, and how they're measured\n" \
+             "## FAQ\n## FAQ\n```\n## Not a heading\n```\n## [Linked](x.md) *heading*\n"
+        self.assertEqual(t.heading_slugs(md), {"top", "how-it-fits-together", "review_package-6",
+                                               "outcomes-and-how-theyre-measured", "faq", "faq-1", "linked-heading"})
+
+    def test_broken_anchors_are_found(self):
+        d = Path(tempfile.mkdtemp(prefix="anchors-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "other.md").write_text("# Other\n## Setup in detail\n", encoding="utf-8")
+        md = d / "README.md"
+        text = ("# Readme\n## Getting started\nSee [a](#getting-started), [b](#gone), [c](other.md#setup-in-detail),\n"
+                "[d](other.md#missing), [e](https://x.example/#y), [f](script.py#L3).\n```\n[g](#in-a-fence)\n```\n")
+        md.write_text(text, encoding="utf-8")
+        with mock.patch.object(t, "PLUGIN_ROOT", d):
+            found = t.broken_anchors(md, text)
+        self.assertEqual(found, ["README.md links to a heading that isn't there: #gone",
+                                 "README.md links to a heading that isn't there: other.md#missing"])
 
     def test_plugin_check_passes_here(self):
         r = t.plugin_check()

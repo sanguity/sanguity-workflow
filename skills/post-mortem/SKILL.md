@@ -20,8 +20,8 @@ agent, not only Claude Code. Every installed copy of the script, plugin or `.age
 database, so the box shows all agents' entries together. When one copy is newer and has upgraded the database, an
 older copy refuses to open it until it is updated: update the plugin, or run `python bootstrap.py skills` again in the
 sanguity-workflow repository for the copies in `.agents/skills`. A sandboxed agent (Codex in `workspace-write`,
-Gemini CLI with its sandbox on) may be refused writes outside the workspace; then ask the owner to allow that path
-or to set `SANGUITY_SUGGESTIONS_DB` to one the sandbox can write.
+Antigravity run with `--sandbox`, Gemini CLI with its sandbox on) may be refused writes outside the workspace; then
+ask the owner to allow that path or to set `SANGUITY_SUGGESTIONS_DB` to one the sandbox can write.
 
 ## After each completed task
 
