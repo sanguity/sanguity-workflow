@@ -24,7 +24,7 @@ When the `sanguity-workflow` MCP server is connected, its tools do the steps bel
 | **Small** | a wording fix, one bug in one file | Do it yourself: no agents, no plan. §3–§5. |
 | **Feature** | one issue, several files | Read the issue's *Done when*. Slice it (schema → server → UI → docs); test and commit each slice before the next. |
 | **Batch** | 3+ independent issues | Parallel agents with [lean-brief.md](lean-brief.md), each in its own git worktree. Combine into one branch, then one closing check and one browser check. |
-| **Review / closing check** | a milestone, the release bar | §6. One agent per area plus one for grouping and navigation; the strongest model (see [Models](#models)). |
+| **Review / closing check** | a milestone, the release bar | §6. One agent per area plus one for grouping and navigation, on the `closing-check` model (see [Models](#models)). |
 
 Delegate only really parallel work, or a wide search where you need the answer and not the files. Never a lookup
 you could do in three tool calls.
@@ -193,7 +193,8 @@ Changes on GitHub are seen by everyone watching the repository. Beyond what this
    original. Widen it one step at a time, stopping when most matches are noise. Keep it as a test in `tests/`.
    The same class turning up in two rounds always becomes a test.
 8. **Stop** when a round finds nothing that gates. After round 3, do a remove-surface pass before round 4, and tell
-   the owner if round 5 still gates. The same class failing two rounds in a row means changing approach or model.
+   the owner if round 5 still gates. The same class failing two rounds in a row means changing approach or model:
+   ask `models` again with `escalate` one higher, and at the top of the ladder ask the owner.
 9. **Before a release**, or at a closing check whose milestone changed pages people use, also run the `app-test`
    skill: one tester using the app as five kinds of user. Its findings are sorted as in step 5.
 
@@ -202,17 +203,25 @@ Changes on GitHub are seen by everyone watching the repository. Beyond what this
 Each job has a role, and [models.json](models.json) says which model takes it. Ask the `models` tool
 (`models(role="closing-check")`) before giving work out: it returns the Claude Code model and effort for the agent or
 workflow stage, and the Antigravity model to pass to `delegate_start` when the role uses one, from what agy offers
-now and with quota left. Without the tool, read models.json as its `about` says.
-- **Fable** only for closing-check reviewers, security re-reviews and design judging: it is the strongest model,
-  costs twice Opus, and on some plans takes usage credits. Opus for you, implementation, PR reviews and verifiers;
-  Sonnet for fixes, rebases and CI; Haiku for wide searches. Nothing that must run a check goes below medium.
+now and with quota left. Without the tool, read models.json as its `about` says. Tell it about the job:
+  - `size="small"` for a Small task (§1) with no risk line: PR review drops to medium effort, implementation to
+    Sonnet. Most changes are small, so this is where most of the saving is.
+  - `risk=True` when `review_package` lists auth, share links or the phone receiver, or the change touches ACC, IN,
+    OUT, NET or ENC: PR and closing-check reviewers take the `security-review` model. Risk overrides size.
+  - `escalate=1`, then 2, when the same class fails two rounds in a row (§6 step 8): it climbs the role's ladder
+    (e.g. Opus high, xhigh, max). Past the top it tells you to ask the owner.
+- **Fable is never picked.** The owner's rule: not unless absolutely necessary, and ask first. Where it would help
+  most (closing checks, security re-reviews, design judging) the tool offers it under `ask_first`; use it only when
+  the owner approves it for that job. Opus for you, implementation, reviews and verifiers; Sonnet for fixes, rebases
+  and CI; Haiku for wide searches. Nothing that must run a check goes below medium.
 - Set the model on the agent or the workflow stage (`model: 'fable'`, `effort: 'high'`), not by switching your
   session. If the owner switched the session to Fable for a check, tell them when it's done so they can switch back.
 - **A second opinion:** beside each PR review or closing-check round, hand the same prompt to Antigravity as a
   review job on the `second-opinion` model, with the package in `read_paths` so agy can open it. Another model
   family misses different things. Verify its findings like any others.
 - Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. When the owner says Claude
-  usage is short, a self-contained `implement` or `fix` brief can go there.
+  usage is short, a self-contained `implement` or `fix` brief can go there. With `SANGUITY_CLAUDE_SHORT=1` set, the
+  tool says so itself (`prefer: "antigravity"`) for those roles, so the owner needn't tell every session.
 - The owner can leave a model out with `SANGUITY_CLAUDE_MODELS` (e.g. `opus,sonnet,haiku` where Fable costs credits).
 
 ## Reports
@@ -232,7 +241,11 @@ Whether this workflow pays is measured, not assumed. Claude Code agents' token u
 their transcripts on their own; other agents' runs aren't measured. Two things only you can record, with `python3 <this skill's folder>/scripts/metrics`:
 - **After sorting each review round:** `metrics round --change <issue, PR or branch> --round <n> --gating <n>
   --other <n> --confirmed <n> --rejected <n> --unresolved <n> --fix-induced <n> --tests-added <n> --classes <ids>`.
-  `--fix-induced` counts gating findings in code the previous round's fixes added.
+  `--fix-induced` counts gating findings in code the previous round's fixes added. Add who reviewed, as the `models`
+  tool picked it: `--role pr-review --model opus --effort high`. With the `metrics_round` tool, give `findings` with
+  each one's `found_by` (the model or models that reported it, the second opinion included) and the per-model counts
+  are worked out. The report's Models section then shows what each model found, and what only it found; reorder
+  models.json from that, not from guesses.
 - **When a bug turns up in merged code:** `metrics escaped --change <the change it got through, or unknown>
   --found-by owner|dev|review|ci|user --class <id> --issue <n>`.
 

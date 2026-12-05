@@ -5,6 +5,10 @@ Claude Code's models can't be listed from here, so the ones a session may use co
 comma list of fable, opus, sonnet, haiku; all four when unset). Antigravity's come from `agy models` and `agy usage`,
 cached for ten minutes in the delegate jobs folder. agy is only queried under the delegate lock, because two agy
 processes at once can wipe its sign-in token: while a delegated job runs, the last check is shown instead.
+
+A role's choice can shift with the job: `size="small"` takes its `small` list, `risk=True` its `risky` role, and
+`escalate=n` the n-th step of its `escalate` ladder. A model under `ask_first` (Fable) is never picked, only offered:
+the owner approves it each time. With $SANGUITY_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
 """
 from __future__ import annotations
 
@@ -30,6 +34,12 @@ CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
 CLAUDE_GROUP = "Claude and GPT models"
 GEMINI_GROUP = "Gemini Models"
 MODEL_ID = re.compile(r"[\w.:/-]+")
+SIZES = ("small", "normal")
+
+
+def claude_short() -> bool:
+    """$SANGUITY_CLAUDE_SHORT: the owner said Claude usage is short."""
+    return os.environ.get("SANGUITY_CLAUDE_SHORT", "").strip().lower() not in ("", "0", "false", "no")
 
 
 def load_roles() -> dict:
@@ -183,16 +193,42 @@ def quota_left(group: str, usage: list[dict]) -> tuple[bool, str]:
     return True, ", ".join(f"{u['window']} {u['left_percent']:g}% left" for u in rows)
 
 
-def pick(entry: dict, claude: list[str], ag: dict) -> dict:
+def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, escalate: int = 0,
+         short: bool = False) -> dict:
     """One role: the first Claude Code model the session may use, and the first Antigravity model on offer with
-    quota, with the reason any earlier choice was passed over."""
+    quota, with the reason any earlier choice was passed over. size="small" uses the role's `small` list; escalate=n
+    the n-th step of its `escalate` ladder (past its end, the last step, and the owner is asked); short puts
+    Antigravity first for a role marked `short`."""
     passed: list[str] = []
+    notes: list[str] = []
+    choices = entry.get("claude", [])
+    if escalate:
+        ladder = entry.get("escalate", [])
+        if not ladder:
+            notes.append(f"{entry['role']} has no escalation ladder: change the approach instead, or ask the owner"
+                         + (" (ask_first offers a stronger model)" if entry.get("ask_first") else ""))
+        else:
+            step = min(escalate, len(ladder))
+            choices = [ladder[step - 1]] + choices
+            notes.append(f"escalation step {step} of {len(ladder)}")
+            if escalate >= len(ladder):
+                notes.append("top of the ladder: if this fails again, ask the owner"
+                             + (" (ask_first offers a stronger model)" if entry.get("ask_first") else ""))
+    elif size == "small" and entry.get("small"):
+        choices = entry["small"]
+        notes.append("small change with no risk line: the role's `small` list")
     c_pick = None
-    for model, effort in entry.get("claude", []):
+    for model, effort in choices:
         if model in claude:
             c_pick = {"model": model, "effort": effort}
             break
         passed.append(f"claude {model}: not in SANGUITY_CLAUDE_MODELS")
+    ask = None
+    for model, effort in entry.get("ask_first", []):
+        if model in claude:
+            ask = {"model": model, "effort": effort,
+                   "note": "never picked: use it only when the owner approves it for this job, asked each time"}
+            break
     a_pick = None
     wanted = entry.get("antigravity", [])
     if wanted and not ag.get("available"):
@@ -209,27 +245,62 @@ def pick(entry: dict, claude: list[str], ag: dict) -> dict:
                 continue
             a_pick = {"model": mid, "quota": why}
             break
-    return {"role": entry["role"], "what": entry.get("what"), "claude": c_pick, "antigravity": a_pick,
-            "antigravity_when": entry.get("antigravity_when"), "why": entry.get("why"), "passed_over": passed}
+    res = {"role": entry["role"], "what": entry.get("what"), "claude": c_pick, "antigravity": a_pick,
+           "antigravity_when": entry.get("antigravity_when"), "why": entry.get("why"), "passed_over": passed}
+    if short and entry.get("short"):
+        if a_pick:
+            res["prefer"] = "antigravity"
+            notes.append("SANGUITY_CLAUDE_SHORT is set: delegate it to Antigravity (delegate_start) rather than a "
+                         "Claude agent")
+        else:
+            notes.append("SANGUITY_CLAUDE_SHORT is set, but no Antigravity model is free: use the Claude pick")
+    if ask:
+        res["ask_first"] = ask
+    if notes:
+        res["notes"] = notes
+    return res
 
 
-def models(role: str | None = None, refresh: bool = False) -> dict[str, Any]:
+def models(role: str | None = None, refresh: bool = False, size: str | None = None, risk: bool = False,
+           escalate: int = 0) -> dict[str, Any]:
     """Which model to use for a job in the workflow. For each role (lead, closing-check, closing-verifier,
-    security-review, pr-review, second-opinion, implement, fix, search, design-judge), or only `role`: the Claude
-    Code model and effort to give an agent or workflow stage, and the Antigravity model to pass to delegate_start when
-    the role's antigravity_when says to use it, chosen from what `agy models` lists now and skipping any usage group
-    under 20% left. Antigravity is checked at most every ten minutes unless refresh is true, and not while a
-    delegated job runs."""
+    security-review, pr-review, second-opinion, implement, fix, search, design-judge, app-test), or only `role`: the
+    Claude Code model and effort to give an agent or workflow stage, and the Antigravity model to pass to
+    delegate_start when the role's antigravity_when says to use it, chosen from what `agy models` lists now and
+    skipping any usage group under 20% left. Antigravity is checked at most every ten minutes unless refresh is true,
+    and not while a delegated job runs.
+    size: "small" (a Small task in §1's table, with no risk line) or "normal". risk: true when review_package lists
+    auth, share links or phone receiver, or the change touches ACC, IN, OUT, NET or ENC; a review role then takes the
+    security-review model. escalate: 1, 2, … for each time the same class has failed two rounds in a row; it climbs the
+    role's ladder. A model under ask_first (Fable) is offered, never picked: ask the owner before using it."""
     table = load_roles()
-    names = [r["role"] for r in table["roles"]]
+    by_name = {r["role"]: r for r in table["roles"]}
+    names = list(by_name)
     if role is not None and role not in names:
         raise ToolError(f"no role {role!r}; roles are {', '.join(names)}")
+    if size is not None and size not in SIZES:
+        raise ToolError(f"size must be one of {', '.join(SIZES)}")
+    if not isinstance(escalate, int) or isinstance(escalate, bool) or escalate < 0:
+        raise ToolError("escalate must be a whole number, 0 or more")
     claude = claude_models()
     ag = query_antigravity(refresh)
-    roles = [pick(r, claude, ag) for r in table["roles"] if role is None or r["role"] == role]
+    short = claude_short()
+    roles = []
+    for r in table["roles"]:
+        if role is not None and r["role"] != role:
+            continue
+        if risk and r.get("risky") in by_name:
+            target = by_name[r["risky"]]
+            p = pick(target, claude, ag, None, escalate, short)
+            p["notes"] = [f"risk: {r['role']} takes the {target['role']} model"] + p.get("notes", [])
+            p["role"], p["what"] = r["role"], r.get("what")
+        else:
+            p = pick(r, claude, ag, None if risk else size, escalate, short)
+        roles.append(p)
     return {
         "roles": roles,
         "claude_models": claude,
+        **({"claude_short": True} if short else {}),
         "antigravity": {"available": ag.get("available", False), "reason": ag.get("reason"),
                         "models": [m["id"] for m in ag.get("models", [])], "usage": ag.get("usage", []),
                         "checked_at": ag.get("checked_at"), "cached": ag.get("cached", False),

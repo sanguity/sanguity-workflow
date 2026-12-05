@@ -552,10 +552,15 @@ def metrics_next(change: str) -> dict[str, Any]:
 
 def metrics_round(change: str, round: int, gating: int | None = None, other: int | None = None, confirmed: int = 0,
                   rejected: int = 0, unresolved: int = 0, fix_induced: int = 0, tests_added: int = 0, classes: str = "",
-                  note: str = "", findings: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                  note: str = "", findings: list[dict[str, Any]] | None = None, role: str = "", model: str = "",
+                  effort: str = "") -> dict[str, Any]:
     """Log one review round after its findings are sorted (§6 step 5), then say what §6 asks for next. Give the counts, or
     give `findings` and the counts are derived: each finding has `verdict` (confirmed, rejected or unresolved), `gates`
-    (bool), `class` (ACC … TEST), `fix_induced` (bool: in code the previous round's fixes added) and `test_added` (bool)."""
+    (bool), `class` (ACC … TEST), `fix_induced` (bool: in code the previous round's fixes added), `test_added` (bool)
+    and `found_by`: the model, or list of models, that reported it (e.g. "opus", ["opus", "gemini-4-carbon-high"]).
+    role, model and effort say who reviewed (the `models` tool's pick, e.g. pr-review, opus, high). The report then
+    shows, per model, what its rounds found and how many findings only it found, so models.json can follow results."""
+    by_model = None
     if findings is not None:
         conf = [f for f in findings if str(f.get("verdict", "")).lower() == "confirmed"]
         gating = sum(1 for f in conf if f.get("gates"))
@@ -565,11 +570,31 @@ def metrics_round(change: str, round: int, gating: int | None = None, other: int
         fix_induced = sum(1 for f in conf if f.get("fix_induced"))
         tests_added = sum(1 for f in findings if f.get("test_added"))
         classes = ",".join(sorted({str(f.get("class", "")).upper() for f in conf if f.get("gates") and f.get("class")}))
+        by_model = {}
+        for f in findings:
+            who = f.get("found_by") or []
+            who = [who] if isinstance(who, str) else who
+            if not isinstance(who, list) or not all(isinstance(x, str) and x.strip() for x in who):
+                raise ToolError(f"found_by is a model name or a list of them, not {f.get('found_by')!r}")
+            who = sorted({x.strip() for x in who})
+            v = str(f.get("verdict", "")).lower()
+            for w in who:
+                c = by_model.setdefault(w, {"found": 0, "confirmed": 0, "gating": 0, "rejected": 0, "only_it": 0})
+                c["found"] += 1
+                if v == "confirmed":
+                    c["confirmed"] += 1
+                    c["gating"] += 1 if f.get("gates") else 0
+                    c["only_it"] += 1 if len(who) == 1 else 0
+                elif v == "rejected":
+                    c["rejected"] += 1
     if gating is None or other is None:
         raise ToolError("give gating and other, or findings")
     args = ["round", "--change", str(change), "--round", str(round), "--gating", str(gating), "--other", str(other),
             "--confirmed", str(confirmed), "--rejected", str(rejected), "--unresolved", str(unresolved),
-            "--fix-induced", str(fix_induced), "--tests-added", str(tests_added), "--classes", classes, "--note", note]
+            "--fix-induced", str(fix_induced), "--tests-added", str(tests_added), "--classes", classes, "--note", note,
+            "--role", role, "--model", model, "--effort", effort]
+    if by_model:
+        args += ["--by-model", json.dumps(by_model)]
     res = run_script("metrics", args)
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())

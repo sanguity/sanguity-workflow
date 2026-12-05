@@ -68,6 +68,12 @@ class Table(unittest.TestCase):
                 self.assertIn(effort, d.EFFORTS, r["role"])
             for mid in r["antigravity"]:
                 self.assertRegex(mid, r"^[\w.:/-]+$", r["role"])
+            for key in ("small", "escalate", "ask_first"):
+                for model, effort in r.get(key, []):
+                    self.assertIn(model, m.CLAUDE_ALIASES, (r["role"], key))
+                    self.assertIn(effort, d.EFFORTS, (r["role"], key))
+            if "risky" in r:
+                self.assertIn(r["risky"], names, r["role"])
             self.assertTrue(r["claude"] or r["antigravity"], r["role"])
             for k in ("what", "why", "antigravity_when"):
                 self.assertTrue(r.get(k), (r["role"], k))
@@ -107,11 +113,60 @@ class Picking(unittest.TestCase):
         return next(r for r in m.load_roles()["roles"] if r["role"] == name)
 
     def test_the_first_allowed_claude_model_is_picked(self):
-        p = m.pick(self.entry("closing-check"), ["fable", "opus", "sonnet", "haiku"], self.AG)
-        self.assertEqual(p["claude"], {"model": "fable", "effort": "high"})
-        p = m.pick(self.entry("closing-check"), ["opus", "sonnet", "haiku"], self.AG)
+        p = m.pick(self.entry("closing-verifier"), ["fable", "opus", "sonnet", "haiku"], self.AG)
         self.assertEqual(p["claude"], {"model": "opus", "effort": "high"})
-        self.assertIn("claude fable: not in SANGUITY_CLAUDE_MODELS", p["passed_over"])
+        p = m.pick(self.entry("closing-verifier"), ["sonnet", "haiku"], self.AG)
+        self.assertEqual(p["claude"], {"model": "sonnet", "effort": "high"})
+        self.assertIn("claude opus: not in SANGUITY_CLAUDE_MODELS", p["passed_over"])
+
+    def test_fable_is_offered_never_picked(self):
+        for r in m.load_roles()["roles"]:
+            for key in ("claude", "small", "escalate"):
+                self.assertNotIn("fable", [x[0] for x in r.get(key, [])], (r["role"], key))
+        p = m.pick(self.entry("closing-check"), list(m.CLAUDE_ALIASES), self.AG)
+        self.assertEqual(p["claude"], {"model": "opus", "effort": "high"})
+        self.assertEqual(p["ask_first"]["model"], "fable")
+        self.assertIn("owner approves", p["ask_first"]["note"])
+        p = m.pick(self.entry("closing-check"), ["opus", "sonnet"], self.AG)
+        self.assertNotIn("ask_first", p)  # left out by SANGUITY_CLAUDE_MODELS: not offered either
+        self.assertNotIn("ask_first", m.pick(self.entry("pr-review"), list(m.CLAUDE_ALIASES), self.AG))
+
+    def test_a_small_change_uses_the_small_list(self):
+        p = m.pick(self.entry("pr-review"), ["opus", "sonnet"], self.AG, size="small")
+        self.assertEqual(p["claude"], {"model": "opus", "effort": "medium"})
+        p = m.pick(self.entry("implement"), ["opus", "sonnet"], self.AG, size="small")
+        self.assertEqual(p["claude"], {"model": "sonnet", "effort": "high"})
+        p = m.pick(self.entry("closing-check"), ["opus"], self.AG, size="small")  # no small list: unchanged
+        self.assertEqual(p["claude"], {"model": "opus", "effort": "high"})
+        self.assertNotIn("notes", p)
+
+    def test_escalation_climbs_the_ladder_and_stops_at_the_owner(self):
+        p = m.pick(self.entry("pr-review"), ["opus", "sonnet"], self.AG, escalate=1)
+        self.assertEqual(p["claude"], {"model": "opus", "effort": "xhigh"})
+        self.assertIn("escalation step 1 of 2", p["notes"])
+        p = m.pick(self.entry("pr-review"), ["opus", "sonnet"], self.AG, escalate=5)
+        self.assertEqual(p["claude"], {"model": "opus", "effort": "max"})
+        self.assertTrue(any("ask the owner" in n for n in p["notes"]))
+        p = m.pick(self.entry("closing-check"), list(m.CLAUDE_ALIASES), self.AG, escalate=2)
+        self.assertEqual(p["claude"]["model"], "opus")  # never Fable, however high
+        self.assertTrue(any("ask_first" in n for n in p["notes"]))
+        p = m.pick(self.entry("fix"), ["sonnet", "haiku"], self.AG, escalate=1)  # opus left out: falls back
+        self.assertEqual(p["claude"], {"model": "sonnet", "effort": "medium"})
+        p = m.pick(self.entry("search"), ["haiku"], self.AG, escalate=1)
+        self.assertTrue(any("no escalation ladder" in n for n in p["notes"]))
+
+    def test_short_prefers_antigravity_for_short_roles_only(self):
+        p = m.pick(self.entry("fix"), ["opus", "sonnet"], self.AG, short=True)
+        self.assertEqual(p["prefer"], "antigravity")
+        self.assertEqual(p["antigravity"]["model"], "claude-sonnet-5-5-high")
+        self.assertNotIn("prefer", m.pick(self.entry("fix"), ["opus", "sonnet"], self.AG))
+        self.assertNotIn("prefer", m.pick(self.entry("pr-review"), ["opus"], self.AG, short=True))
+        p = m.pick(self.entry("implement"), ["opus"], {"available": False, "reason": "no agy"}, short=True)
+        self.assertNotIn("prefer", p)
+        self.assertTrue(any("no Antigravity model is free" in n for n in p["notes"]))
+        for v, want in (("1", True), ("yes", True), ("", False), ("0", False), ("false", False)):
+            with mock.patch.dict(os.environ, {"SANGUITY_CLAUDE_SHORT": v}):
+                self.assertEqual(m.claude_short(), want, v)
 
     def test_the_first_listed_antigravity_model_with_quota_is_picked(self):
         p = m.pick(self.entry("second-opinion"), ["opus"], self.AG)
@@ -293,6 +348,25 @@ class Tool(unittest.TestCase):
         self.assertFalse(r["antigravity"]["available"])
         self.assertIn("no agy", r["antigravity"]["reason"])
         self.assertEqual(r["roles"][0]["claude"], {"model": "opus", "effort": "medium"})
+
+    def test_risk_size_and_escalate_through_the_tool(self):
+        with mock.patch.dict(os.environ, {"SANGUITY_AGY_CLI": "", "SANGUITY_CLAUDE_SHORT": ""}), \
+                mock.patch.object(d.shutil, "which", return_value=None), \
+                mock.patch.object(Path, "home", return_value=self.tmp):
+            r = m.models(role="pr-review", risk=True, size="small")["roles"][0]
+            self.assertEqual(r["role"], "pr-review")
+            self.assertEqual(r["claude"], {"model": "opus", "effort": "max"})  # security-review's, not small's
+            self.assertIn("risk: pr-review takes the security-review model", r["notes"])
+            self.assertEqual(r["ask_first"]["model"], "fable")
+            r = m.models(role="pr-review", size="small")["roles"][0]
+            self.assertEqual(r["claude"], {"model": "opus", "effort": "medium"})
+            r = m.models(role="fix", risk=True)["roles"][0]  # no risky role: unchanged
+            self.assertEqual(r["claude"], {"model": "sonnet", "effort": "medium"})
+            r = m.models(role="closing-check", escalate=1)["roles"][0]
+            self.assertEqual(r["claude"], {"model": "opus", "effort": "xhigh"})
+            for bad in ({"size": "huge"}, {"escalate": -1}, {"escalate": True}):
+                with self.assertRaises(ToolError):
+                    m.models(role="lead", **bad)
 
     def test_an_unknown_role_is_refused(self):
         with self.assertRaises(ToolError) as e:

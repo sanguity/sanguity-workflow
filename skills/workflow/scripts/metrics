@@ -8,7 +8,10 @@ the GitHub CLI. Writes only the metrics log.
       date (the plugin went in on 2026-12-05); without it, by ISO week.
   metrics round --change ID --round N --gating G --other O [--confirmed C --rejected R --unresolved U]
                 [--fix-induced F] [--tests-added T] [--classes DATA,ACC] [--note TEXT]
-      Log one review round, after its findings are sorted (workflow §6).
+                [--role pr-review --model opus --effort high] [--by-model JSON]
+      Log one review round, after its findings are sorted (workflow §6). --role, --model and --effort say who
+      reviewed; --by-model counts findings per model that found them: {"opus": {"found": 4, "confirmed": 3,
+      "gating": 1, "rejected": 1, "only_it": 2}, "gemini-4-carbon-high": {...}}.
   metrics escaped --change ID --found-by owner|dev|review|ci|user [--class DATA] [--issue N] [--note TEXT]
       Log a bug found in code that had already been merged.
 
@@ -20,6 +23,7 @@ import argparse, datetime as dt, glob, json, os, re, statistics, subprocess, sys
 LOG = os.path.expanduser(os.environ.get("SANGUITY_METRICS_LOG", "~/.claude/sanguity-metrics.jsonl"))
 PROJECTS = os.path.expanduser(os.environ.get("SANGUITY_TRANSCRIPTS", "~/.claude/projects/-work-sanguity*"))
 FOUND_BY = ("owner", "dev", "review", "ci", "user")
+BY_MODEL = ("found", "confirmed", "gating", "rejected", "only_it")
 # A run of the browser check: python, its own flags, then the script, and the arguments up to the end of that command.
 # Reads of the file (grep, sed, an edit) and py_compile don't match.
 BROWSER_RUN = re.compile(r"\bpython3?(?:\s+-[A-Za-z]+)*\s+(?:\S*/)?tests/browser_check\.py\b([^;&|\n]*)")
@@ -166,8 +170,8 @@ def report(a):
     split = day(a.split) if a.split else None
     since = day(a.since) if a.since else None
     keep = lambda ts: ts and (since is None or day(ts) >= since)
-    res = {"split": a.split, "since": a.since, "agents": {}, "leads": {}, "rounds": {}, "escaped": {}, "github": {},
-           "notes": []}
+    res = {"split": a.split, "since": a.since, "agents": {}, "leads": {}, "rounds": {}, "models": {}, "escaped": {},
+           "github": {}, "notes": []}
 
     groups = {}
     for x in agents():
@@ -219,6 +223,23 @@ def report(a):
             "tests_added": sum(r.get("tests_added", 0) for r in allr),
         }
     for r in log:
+        if r.get("kind") != "round":
+            continue
+        k = period_of(r["at"], split)
+        if r.get("model"):
+            setup = " ".join(x for x in (r.get("role"), r["model"], r.get("effort")) if x)
+            s = res["models"].setdefault(k, {}).setdefault(f"round: {setup}", {})
+            for f in ("rounds", "gating", "confirmed", "rejected"):
+                s[f] = s.get(f, 0) + (1 if f == "rounds" else r.get(f, 0))
+        for model, c in (r.get("by_model") or {}).items():
+            s = res["models"].setdefault(k, {}).setdefault(f"finder: {model}", {})
+            for f in BY_MODEL:
+                s[f] = s.get(f, 0) + c.get(f, 0)
+    for per in res["models"].values():
+        for s in per.values():
+            judged = s.get("confirmed", 0) + s.get("rejected", 0)
+            s["rejected_share"] = round(s.get("rejected", 0) / judged, 2) if judged else None
+    for r in log:
         if r.get("kind") == "escaped":
             e = res["escaped"].setdefault(period_of(r["at"], split), {"bugs": 0, "by": {}})
             e["bugs"] += 1
@@ -262,6 +283,8 @@ def show(res):
          "the cached context re-read on every call.", "agents"),
         ("Lead sessions (from transcripts)", "leads"),
         ("Review rounds (from the log)", "rounds"),
+        ("Models (from the log). round: who reviewed, and what its rounds found. finder: findings per model that\n"
+         "found them; only_it counts confirmed findings no other model in that round found.", "models"),
         ("Bugs found after merge (from the log)", "escaped"),
     ]
     for title, key in sections:
@@ -273,6 +296,8 @@ def show(res):
         for period, vals in res[key].items():
             print(f"  {period}")
             for k, v in vals.items():
+                if isinstance(v, dict):
+                    v = ", ".join(f"{a} {b}" for a, b in v.items() if b is not None)
                 print(f"    {k:28} {v}{change(before, period, k, v)}{check(k, v)}")
         print()
     if res["github"]:
@@ -294,6 +319,21 @@ def nonneg(s):
     return v
 
 
+def by_model(s):
+    try:
+        v = json.loads(s)
+    except json.JSONDecodeError as e:
+        raise argparse.ArgumentTypeError(f"--by-model isn't JSON: {e}")
+    if not isinstance(v, dict) or not all(isinstance(m, str) and m and isinstance(c, dict) for m, c in v.items()):
+        raise argparse.ArgumentTypeError('--by-model is {"model": {"found": N, ...}, ...}')
+    for m, c in v.items():
+        bad = [k for k, n in c.items() if k not in BY_MODEL or not isinstance(n, int) or isinstance(n, bool) or n < 0]
+        if bad:
+            raise argparse.ArgumentTypeError(f"--by-model {m}: {', '.join(bad)}; counts are whole numbers for "
+                                             + ", ".join(BY_MODEL))
+    return v
+
+
 def main():
     ap = argparse.ArgumentParser(prog="metrics", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -311,6 +351,10 @@ def main():
         o.add_argument(f"--{k}", type=nonneg, default=0)
     o.add_argument("--classes", default="")
     o.add_argument("--note", default="")
+    o.add_argument("--role", default="")
+    o.add_argument("--model", default="")
+    o.add_argument("--effort", default="")
+    o.add_argument("--by-model", type=by_model, default=None)
     e = sub.add_parser("escaped")
     e.add_argument("--change", required=True, help="the change the bug got through, or 'unknown'")
     e.add_argument("--found-by", required=True, choices=FOUND_BY)
@@ -328,7 +372,9 @@ def main():
         append({"kind": "round", "change": str(a.change), "round": a.round, "gating": a.gating, "other": a.other,
                 "confirmed": a.confirmed, "rejected": a.rejected, "unresolved": a.unresolved,
                 "fix_induced": a.fix_induced, "tests_added": a.tests_added,
-                "classes": [c.strip().upper() for c in a.classes.split(",") if c.strip()], "note": a.note})
+                "classes": [c.strip().upper() for c in a.classes.split(",") if c.strip()], "note": a.note,
+                **{k: v for k, v in (("role", a.role), ("model", a.model), ("effort", a.effort),
+                                     ("by_model", a.by_model)) if v}})
     else:
         append({"kind": "escaped", "change": str(a.change), "found_by": a.found_by, "class": a.cls.upper(),
                 "issue": a.issue, "note": a.note})

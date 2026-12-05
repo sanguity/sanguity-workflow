@@ -174,8 +174,10 @@ numbers below are the skill's.
   `Closes #N`, the pull request sits on its milestone, and what GitHub doesn't close is closed after the merge.
 - **Models.** Each job has a role (closing check, verifier, implementer, search, and so on) and
   [`models.json`](skills/workflow/models.json) names its Claude Code model and effort, and an Antigravity model where
-  one helps. Fable is kept for closing checks, security re-reviews and design choices. Each PR review or closing
-  check gets a second opinion from another model family through Antigravity.
+  one helps. The pick follows the job: a small change takes less effort, a security risk the security-review
+  model, and a class failing twice climbs a ladder. Fable is never picked, only offered (`ask_first`) for the owner
+  to approve. Each PR review or closing check gets a second opinion from another model family through Antigravity,
+  and `metrics_round` records which model found what, so the table can follow results.
 - **Ultracode.** When Claude Code's ultracode is on, only batches and closing checks become workflow scripts, each
   launch is announced with its agent count and time and kept to about 15 agents, and scripts stop wherever the
   lead's judgment is needed.
@@ -212,14 +214,15 @@ process serves two streamable HTTP endpoints:
 - `revert_proof`: §4, in a temporary worktree.
 - `self_check`: §3, the twelve-class template with N/A filled in.
 - `verify_report`: an agent's report against `git log` and `check-weakened`.
-- `metrics_round`: takes the findings and derives the counts.
+- `metrics_round`: takes the findings and derives the counts, with who reviewed and which model found each one.
 - `metrics_escaped`
 - `metrics_report`
 - `metrics_next`: what §6 step 8 says to do now.
 - `delegate_start`, `delegate_status`, `delegate_cancel`: see
   [Handing a brief to Antigravity](#handing-a-brief-to-antigravity).
 - `models`: the model for each role, from [`models.json`](skills/workflow/models.json), checked against what agy
-  offers now and how much quota it has left. Antigravity is asked at most every ten minutes unless
+  offers now and how much quota it has left. `size`, `risk` and `escalate` shift the pick for the job at hand, and
+  a model under `ask_first` is offered, never picked. Antigravity is asked at most every ten minutes unless
   `refresh=true`, and never while a delegated job runs.
 - `github_issues`: for a pull request or a branch, which issues it will close, which open issues on its milestone
   it won't, and which it closes from another milestone. After the merge, the `gh` commands that close what is
@@ -323,7 +326,8 @@ Values that belong to one machine aren't in this repository. All are optional.
 | `SANGUITY_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/sanguity-suggestions.db` |
 | `SANGUITY_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
 | `SANGUITY_AGY_CLI` | The Antigravity CLI `delegate_start` and `models` run. | `agy` on PATH, else `~/.local/bin/agy` |
-| `SANGUITY_CLAUDE_MODELS` | The Claude Code models `models` may pick, e.g. `opus,sonnet,haiku` where Fable costs usage credits. | `fable,opus,sonnet,haiku` |
+| `SANGUITY_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku` to stop it even offering Fable. | `fable,opus,sonnet,haiku` |
+| `SANGUITY_CLAUDE_SHORT` | Set (e.g. `1`) while Claude usage is short: `models` puts Antigravity first for `implement` and `fix`. | unset |
 | `SANGUITY_GH_CLI` | The GitHub CLI `github_issues` runs. | `gh` on PATH |
 | `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. | `~/.cache/sanguity-workflow/delegate` |
 | `SANGUITY_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |

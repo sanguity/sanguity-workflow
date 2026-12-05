@@ -201,6 +201,31 @@ class ToolTests(Fixtures):
         self.assertEqual(log["total"], 6)
         self.assertEqual(log["records"][-1]["kind"], "escaped")
 
+    def test_metrics_round_records_who_reviewed_and_who_found_what(self):
+        findings = [
+            {"verdict": "confirmed", "gates": True, "class": "ACC", "found_by": ["opus", "gemini-4-carbon-high"]},
+            {"verdict": "confirmed", "gates": False, "class": "DOC", "found_by": "gemini-4-carbon-high"},
+            {"verdict": "confirmed", "gates": True, "class": "IN", "found_by": "opus"},
+            {"verdict": "rejected", "gates": True, "class": "IN", "found_by": "opus"},
+            {"verdict": "unresolved", "gates": True, "class": "DATA"},
+        ]
+        r = t.metrics_round(change="m1", round=1, findings=findings, role="pr-review", model="opus", effort="high")
+        rec = json.loads(r["logged"].split(": ", 1)[1])
+        self.assertEqual((rec["role"], rec["model"], rec["effort"]), ("pr-review", "opus", "high"))
+        self.assertEqual(rec["by_model"]["opus"], {"found": 3, "confirmed": 2, "gating": 2, "rejected": 1, "only_it": 1})
+        self.assertEqual(rec["by_model"]["gemini-4-carbon-high"],
+                         {"found": 2, "confirmed": 2, "gating": 1, "rejected": 0, "only_it": 1})
+        plain = json.loads(t.metrics_round(change="m2", round=1, gating=0, other=0)["logged"].split(": ", 1)[1])
+        self.assertNotIn("model", plain)  # the old call still works, and logs nothing new
+        self.assertNotIn("by_model", plain)
+        with self.assertRaises(t.ToolError):
+            t.metrics_round(change="m3", round=1, findings=[{"verdict": "confirmed", "found_by": 3}])
+        rep = t.metrics_report(split="2000-01-01")["models"]["after"]
+        self.assertEqual(rep["round: pr-review opus high"]["rounds"], 1)
+        self.assertEqual(rep["round: pr-review opus high"]["gating"], 2)
+        self.assertEqual(rep["finder: gemini-4-carbon-high"]["only_it"], 1)
+        self.assertEqual(rep["finder: opus"]["rejected_share"], 0.33)
+
     def test_metrics_report_json(self):
         r = t.metrics_report(split="2026-12-05")
         self.assertEqual(r["split"], "2026-12-05")
