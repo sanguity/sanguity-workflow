@@ -82,6 +82,14 @@
       "antigravity": ["gemini-4-carbon-high", "gemini-4-neon-high"],
       "antigravity_when": "as a second view beside the Claude judge, when the Gemini group has quota",
       "why": "Reasoning quality matters most here, and a second family's view is cheap next to a wrong schema."
+    },
+    {
+      "role": "app-test",
+      "what": "The app user tester (app-test skill): the running app as five kinds of user, with no source.",
+      "claude": [["opus", "high"], ["sonnet", "high"]],
+      "antigravity": [],
+      "antigravity_when": "never: the tester drives a local install it was given",
+      "why": "The tester must run what it claims, over many browser steps, which is Opus's strength; high, since a tester that skips a case reports a pass. Not Fable: its cost is kept to closing-check reviewers, security re-reviews and design judging."
     }
   ]
 }

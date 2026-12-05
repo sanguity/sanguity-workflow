@@ -365,7 +365,8 @@ The token figures:
 | Workflow scripts | [`review-package`](skills/workflow/scripts/review-package) `BASE HEAD [OUT]` writes the review file and exits 2 on a range that can't be what was meant. [`check-weakened`](skills/workflow/scripts/check-weakened) `BASE [HEAD]` lists what can turn a check green without fixing anything and exits 1 when it lists anything. Both are POSIX shell. [`metrics`](skills/workflow/scripts/metrics) `report`, `round`, `escaped` is Python 3 with the standard library. |
 | MCP server | [`sanguity_mcp/tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions. [`server.py`](sanguity_mcp/server.py) serves them. [`selfcheck.py`](sanguity_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](sanguity_mcp/delegate.py) and [`delegate_runner.py`](sanguity_mcp/delegate_runner.py) hand briefs to the Antigravity CLI. [`models.py`](sanguity_mcp/models.py) picks a model for a role. [`github.py`](sanguity_mcp/github.py) reads issues and milestones. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
 | Setup | [`bootstrap.py`](bootstrap.py), standard library only. [`AGENTS.md`](AGENTS.md), what any agent reads on opening this folder. [`CLAUDE.md`](CLAUDE.md) imports it and adds the post-mortem rule; [`GEMINI.md`](GEMINI.md) imports it for Gemini CLI. `bootstrap.py skills` copies the skills into the checkout for other agents. |
-| MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three agents in [`agents/`](agents/). |
+| MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three `mcp-*` agents in [`agents/`](agents/). |
+| App testing | [`skills/app-test/SKILL.md`](skills/app-test/SKILL.md) and [`agents/app-user-tester.md`](agents/app-user-tester.md). |
 | Post-mortem | [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) and [`scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box), Python 3 with the standard library and SQLite. |
 | Audit | [`DeterminismAudit.md`](DeterminismAudit.md): which instructions a machine could do, and what became of each. |
 | Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, a check that the tools and scripts refuse a git ref that git would read as an option, the model picker and `github_issues` against a fake agy and gh, and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
@@ -411,6 +412,18 @@ development). Each hands its report to the next, and nothing is fixed until the 
 Each report has a fixed shape so the next agent can parse it. The main session passes the reports along; the agents
 don't call each other. Run it from a Claude Code session with the plugin installed: "use mcp-test on
 http://127.0.0.1:8765/mcp and /mcp/dev".
+
+## Testing the app
+
+The skill `sanguity-workflow:app-test` runs one agent, `app-user-tester`, on Sanguity itself: before a release, or at
+a closing check whose milestone changed pages people use, beside the area reviewers. It uses a throwaway install of
+the commit on fictional data, never the shared dev install, and never reads the source. As five kinds of user (a
+patient, a caregiver, a first-time user, someone on a phone with large text, a clinician with a share link) it walks
+one real goal each from the screens' words, tries awkward and hostile input and each actor's limits on the way,
+quotes every error, measures load and noise, weighs each feature's worth, and ends with ship, fix first or rethink.
+
+It is on trial: its rounds are logged apart (`metrics round --change "<milestone> app-test"`), and after two
+milestones it is kept only if it found gating problems the reviewers missed.
 
 ## Where the ideas come from
 

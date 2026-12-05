@@ -20,8 +20,9 @@ TASK: find defects, not style. For each finding, give:
   Drop a finding when its actor already has the power it grants, or when no real caller reaches the path.
   Drop non-gating 50-confidence findings. Reproduce wherever you can (a test, a request, a browser step).
 CLASSES: round 1: every class in the workflow skill's §3 (ACC ENC IN OUT NET CFG FAIL DATA A11Y DESIGN DOC
-  TEST). Answer each as FOUND, CLEAR (what you checked, file:line) or N/A (why). Round 2 and later: only the
-  classes the fixes touched.
+  TEST). Answer each as FOUND, CLEAR (what you checked, file:line) or N/A (why). DOC includes help text, settings
+  descriptions and empty states. At a closing check, also ERRORS: each message a user can see in the area says
+  what happened and what to do next. Round 2 and later: only the classes the fixes touched.
 EVIDENCE: <test commands and exit codes; revert proof per fix; check-weakened output>
 RESOLVED: <earlier finding ids and their fixes. Don't report them again; do attack the code the fixes added.>
 RULES: fictional data only. Restore anything you change and show `git status` clean. Don't commit, push or start

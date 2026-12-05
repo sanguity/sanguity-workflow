@@ -194,6 +194,8 @@ Changes on GitHub are seen by everyone watching the repository. Beyond what this
    The same class turning up in two rounds always becomes a test.
 8. **Stop** when a round finds nothing that gates. After round 3, do a remove-surface pass before round 4, and tell
    the owner if round 5 still gates. The same class failing two rounds in a row means changing approach or model.
+9. **Before a release**, or at a closing check whose milestone changed pages people use, also run the `app-test`
+   skill: one tester using the app as five kinds of user. Its findings are sorted as in step 5.
 
 ### Models
 

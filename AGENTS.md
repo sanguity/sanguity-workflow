@@ -61,7 +61,8 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 - Server code is `sanguity_mcp/`; tests are `.venv` python
   `-m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_delegate.py`
   (test_delegate.py starts real processes and takes about a minute and a half).
-- To test the MCP server itself, use the skill `skills/mcp-test/SKILL.md` and the three agents in `agents/`.
+- To test the MCP server itself, use the skill `skills/mcp-test/SKILL.md` and the three `mcp-*` agents in `agents/`.
+- To test the Sanguity app as its users, use the skill `skills/app-test/SKILL.md` and `agents/app-user-tester.md`.
 - A change to the plugin bumps `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
   `pyproject.toml` together. The `plugin_check` tool on `/mcp/dev` checks they agree, and runs
   `claude plugin validate` when it can find the CLI.
