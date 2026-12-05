@@ -123,9 +123,11 @@ code; when it's unclear, log at each component boundary rather than guessing.
   it pass, and confirm `git status` shows only your intended files. A test that passes with the fix reverted is a
   finding. `revert_proof` does this from git. A revert by hand (sed, a script) can fail without an error: before
   running the test, check that `git diff` shows the fix gone, or a passing test proves nothing.
-- UI: `python tests/browser_check.py --part records|views|pages` for the affected part. Agents run only their own
-  new checks. The lead runs the three parts once per combined branch, as three background jobs. Screenshots only
-  where layout changed, at 412 and 1400 px.
+- UI: `python tests/browser_check.py --part <name>` for the affected part (`--parts` lists the twelve, each about 5-9
+  minutes: opening, records to records-3, views and views-2, pages to pages-6). Agents run only their own new checks.
+  The lead runs every part once per combined branch, four at a time as background jobs. A part runs alone: what it
+  needs from earlier parts is made by an `if PART == …` prelude through the app, and a module goes in the file's
+  top imports (`tests/test_browser_parts.py`). Screenshots only where layout changed, at 412 and 1400 px.
 - Run a browser check that takes minutes in a detached worktree at the commit under test, not in the one you
   edit: its server reloads files as they change, and an edit made mid-run fails the run.
   `bc="$SCRATCH/bc-$(git rev-parse --short HEAD)"; git worktree add --detach "$bc" HEAD`, run the check from

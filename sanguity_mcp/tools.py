@@ -286,8 +286,9 @@ def select_tests(base: str, head: str, repo: str | None = None) -> dict[str, Any
         "commands": [f'python {t} > "$SCRATCH/{Path(t).stem}.log" 2>&1; echo exit=$?' for t in tests],
     }
     if www:
-        out["browser"] = ("www/ changed: run `python tests/browser_check.py --part records|views|pages` for the affected "
-                          "part. Agents run only their own new checks; the lead runs the three parts once per combined branch.")
+        out["browser"] = ("www/ changed: run `python tests/browser_check.py --part <name>` for the affected part "
+                          "(`--parts` lists them). Agents run only their own new checks; the lead runs every part once per "
+                          "combined branch, four at a time.")
     if unmapped:
         out["note"] = "unmapped paths have no test file in the table; say so in the report (not run, with the reason)"
     return out
