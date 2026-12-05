@@ -33,6 +33,11 @@ you could do in three tool calls.
 branch, then combine. Run reviewers and verifiers as a fresh session or agent if you can; if not, as a separate
 pass that rereads only the review package and the brief, not your own notes or verdict.
 
+**Handing a brief to Gemini:** where the MCP server has `delegate_start` and agy is signed in, a brief can go to
+Antigravity instead of a subagent: `delegate_start(brief, base, branch)`, then `delegate_status(job)` every few
+minutes. One job at a time. Its `verification` checks the report, not the work: review the diff as you would any
+agent's before combining.
+
 **Skills in a worktree:** outside Claude Code (which loads this skill from the plugin), the installed copy in
 `.agents/skills` is untracked, so a new worktree lacks it. Read it in the main checkout (the folder above
 `git rev-parse --git-common-dir`), or run `python bootstrap.py skills --repo <worktree>` from the sanguity-workflow

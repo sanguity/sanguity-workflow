@@ -26,6 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from . import delegate as d
 from . import tools as t
 
 MAIN_PATH = "/mcp"
@@ -36,13 +37,19 @@ READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=
 WRITES_LOG = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 WRITES_TMP = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 NETWORK = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+# Creates a branch and worktree and runs an autonomous agent, which reaches outside this machine.
+STARTS_AGENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+READS_JOB = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+KILLS_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False)
 
 MAIN_INSTRUCTIONS = """Deterministic steps of the Sanguity workflow (the sanguity-workflow:workflow skill). Use these
 instead of doing the step by hand: review_package (§6 step 1, with risk lines), check_weakened (§4, before any combine or
 merge), select_tests (§4, which test files a diff touches), revert_proof (§4, in a temporary worktree), self_check (§3, the
 twelve-class template), verify_report (Reports: an agent's report against git), metrics_round / metrics_escaped /
-metrics_report / metrics_next (Measuring and §6 step 8). Every repository tool takes `repo`, the checkout or worktree to
-work in; without it $SANGUITY_REPO is used. Nothing here changes the repository; only the metrics log is written."""
+metrics_report / metrics_next (Measuring and §6 step 8). delegate_start hands a lean brief to agy (Antigravity CLI,
+Gemini) in a new worktree and branch; poll delegate_status for its report, checked against git; delegate_cancel stops it.
+Every repository tool takes `repo`, the checkout or worktree to work in; without it $SANGUITY_REPO is used. Only
+delegate_start changes the repository (a new branch and worktree); otherwise only the metrics log is written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
@@ -70,6 +77,9 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=WRITES_LOG)(t.metrics_escaped)
     server.tool(annotations=NETWORK)(t.metrics_report)
     server.tool(annotations=READ)(t.metrics_next)
+    server.tool(annotations=STARTS_AGENT)(d.delegate_start)
+    server.tool(annotations=READS_JOB)(d.delegate_status)
+    server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
 
 
 def build_main_server() -> MCPServer:
@@ -101,6 +111,10 @@ def build_dev_server() -> MCPServer:
         dev_tools = sorted(x.name for x in await server.list_tools())
         transcripts = os.path.expanduser(os.environ.get("SANGUITY_TRANSCRIPTS", "~/.claude/projects/-work-sanguity*"))
         repo = os.environ.get("SANGUITY_REPO")
+        try:
+            agy = " ".join(d.find_agy())
+        except t.ToolError as e:
+            agy = f"none: {e}"
         return {
             "name": "sanguity-workflow", "version": version(), "mcp_sdk": md.version("mcp"),
             "python": sys.version.split()[0], "protocol_note": "streamable HTTP, stateless",
@@ -111,6 +125,7 @@ def build_dev_server() -> MCPServer:
                 "SANGUITY_METRICS_LOG": t.metrics_log_path(), "metrics_log_exists": os.path.exists(t.metrics_log_path()),
                 "SANGUITY_TRANSCRIPTS": transcripts, "transcript_folders": len(glob.glob(transcripts)),
                 "sh": shutil.which("sh"), "gh": shutil.which("gh"),
+                "SANGUITY_DELEGATE_DIR": str(d.jobs_dir()), "agy": agy,
             },
         }
 

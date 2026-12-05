@@ -21,7 +21,8 @@ from sanguity_mcp.server import DEV_PATH, MAIN_PATH, build_app, build_dev_server
 
 DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "audit_status", "server_info"}
 WORKFLOW = {"review_package", "check_weakened", "select_tests", "revert_proof", "self_check", "verify_report",
-            "metrics_round", "metrics_escaped", "metrics_report", "metrics_next"}
+            "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
+            "delegate_start", "delegate_status", "delegate_cancel"}
 
 GOOD_REPORT = """STATUS: done
 HEAD: {head}   COMMITS: Collapse inner spaces when normalising names
@@ -335,6 +336,10 @@ class ServerTests(Fixtures):
                 tools = {x.name: x for x in (await c.list_tools()).tools}
             self.assertTrue(tools["check_weakened"].annotations.read_only_hint)
             self.assertFalse(tools["metrics_round"].annotations.read_only_hint)
+            self.assertFalse(tools["delegate_start"].annotations.read_only_hint)
+            self.assertTrue(tools["delegate_start"].annotations.open_world_hint)
+            self.assertTrue(tools["delegate_status"].annotations.read_only_hint)
+            self.assertTrue(tools["delegate_cancel"].annotations.destructive_hint)
             self.assertIn("base", tools["revert_proof"].input_schema["required"])
             self.assertTrue(all(x.description for x in tools.values()), [n for n, x in tools.items() if not x.description])
         run(go())

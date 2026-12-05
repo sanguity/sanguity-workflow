@@ -382,7 +382,9 @@ def cmd_start(a=None) -> None:
     log = open(LOG, "ab")
     kw: dict = {"cwd": str(ROOT), "stdout": log, "stderr": log, "stdin": subprocess.DEVNULL}
     if WINDOWS:
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED, NEW_PROCESS_GROUP, NO_WINDOW
+        # NEW_PROCESS_GROUP | NO_WINDOW: a console with no window, which the venv launcher's child python and every
+        # git it runs inherit. DETACHED_PROCESS (no console) would make Windows open a visible one for each of them.
+        kw["creationflags"] = 0x00000200 | 0x08000000
     else:
         kw["start_new_session"] = True
     proc = subprocess.Popen(cmd, **kw)

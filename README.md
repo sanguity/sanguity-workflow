@@ -25,7 +25,8 @@ flowchart LR
   the path from issue to merge: sizing, firm rules, a self-check, tests that bite, review rounds that converge, and
   landing. They guide, but they don't enforce: the checks that must always hold live in Sanguity's own tests and CI.
 - **The MCP server** does the steps that need no judgment, so an agent calls a tool instead of reading a passage and
-  running a command. The [determinism audit](DeterminismAudit.md) decided which steps those are.
+  running a command. The [determinism audit](DeterminismAudit.md) decided which steps those are. It can also hand
+  a lean brief to the Antigravity CLI (Gemini), and check what comes back.
 - **Metrics** read Claude Code's transcripts and a log of review rounds to show whether the workflow makes changes
   cheaper without letting more bugs through.
 - **The post-mortem** runs after every task. It records what got in the agent's way in the suggestion box, which the
@@ -154,7 +155,7 @@ process serves two streamable HTTP endpoints:
 
 | Endpoint | For | Tools |
 |---|---|---|
-| `/mcp` | Agents doing Sanguity work. Subagents inherit it. | `review_package` (§6 step 1, with risk lines and deleted guards), `check_weakened` (§4; a hit with `weakened: <reason>` beside it is excused), `select_tests` (§4, the lookup table), `revert_proof` (§4, in a temporary worktree), `self_check` (§3, the twelve-class template with N/A filled in), `verify_report` (an agent's report against `git log` and `check-weakened`), `metrics_round` (takes the findings and derives the counts), `metrics_escaped`, `metrics_report`, `metrics_next` (what §6 step 8 says to do now) |
+| `/mcp` | Agents doing Sanguity work. Subagents inherit it. | `review_package` (§6 step 1, with risk lines and deleted guards), `check_weakened` (§4; a hit with `weakened: <reason>` beside it is excused), `select_tests` (§4, the lookup table), `revert_proof` (§4, in a temporary worktree), `self_check` (§3, the twelve-class template with N/A filled in), `verify_report` (an agent's report against `git log` and `check-weakened`), `metrics_round` (takes the findings and derives the counts), `metrics_escaped`, `metrics_report`, `metrics_next` (what §6 step 8 says to do now), `delegate_start`, `delegate_status`, `delegate_cancel` (below) |
 | `/mcp/dev` | Developing and testing this plugin. | All of the above, plus `fixture_repo` (a throwaway repository with a base and head commit, in four scenarios), `run_script` (the scripts raw), `plugin_check` (the checks under [Changing it](#changing-it)), `metrics_log`, `audit_status` (each audit candidate and what implements it), `server_info` |
 
 - Every repository tool takes `repo`, the checkout or worktree to work in. Without it, the tool uses `SANGUITY_REPO`.
@@ -163,6 +164,24 @@ process serves two streamable HTTP endpoints:
 - `python -m sanguity_mcp --stdio main` (or `dev`) serves one endpoint's tools over stdin and stdout instead, for
   clients that launch the server themselves.
 - The server binds to 127.0.0.1, and the SDK refuses requests whose Host isn't local.
+
+### Handing a brief to Antigravity
+
+`delegate_start` gives a [lean brief](skills/workflow/lean-brief.md) to the Antigravity CLI (`agy -p`, Gemini on
+your Google AI Pro plan) and returns a job id straight away. It makes a branch and a worktree for the job, beside
+the checkout in `<checkout>-delegate/`, and puts the skills and an MCP config for that worktree in it, so agy works
+the way the brief says. agy runs in the background with its permission prompts approved, in that worktree only,
+for up to `timeout_minutes`.
+
+`delegate_status` says how a job is going. When it ends, it gives agy's reply, the commits, the diff stat, and a
+`verification`: `verify_report` on the reply's REPORT block, plus whether the reported HEAD is the branch tip and
+nothing is left uncommitted. Passing verification means the report is honest, not that the work is good: review it
+as any agent's work, then merge the branch or drop it with the command it gives. `delegate_cancel` stops a job and
+keeps its branch.
+
+Only one agy runs at a time on a machine; a second `delegate_start` is refused while one runs, because two agy
+processes at once can wipe its sign-in. agy has to be installed and signed in where the server runs (the TrueNAS
+container does both). Jobs are kept in `~/.cache/sanguity-workflow/delegate/`.
 
 ## Testing an MCP server
 
@@ -251,6 +270,9 @@ treats the machine as having no dev install.
 | `SANGUITY_TRANSCRIPTS` | A glob of the Claude Code project folders that hold Sanguity's transcripts. | `~/.claude/projects/-work-sanguity*` |
 | `SANGUITY_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/sanguity-suggestions.db` |
 | `SANGUITY_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
+| `SANGUITY_AGY_CLI` | The Antigravity CLI `delegate_start` runs. | `agy` on PATH, else `~/.local/bin/agy` |
+| `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs. | `~/.cache/sanguity-workflow/delegate` |
+| `SANGUITY_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |
 
 The commit attribution trailer comes from the session's own instructions, not from this plugin. Decisions the
 owner makes over time are kept in the agent's memory for the project, where it has one. Where memory and a skill disagree, memory wins,
@@ -262,7 +284,7 @@ and the skill should then be updated.
 |---|---|
 | Workflow | [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md), the whole workflow. Its references: [`lean-brief.md`](skills/workflow/lean-brief.md), a one-page brief for a parallel agent with the report it returns. [`review-round.md`](skills/workflow/review-round.md), the reviewer and verifier prompts and the findings table. [`design-review.md`](skills/workflow/design-review.md), for changes that touch pages. |
 | Workflow scripts | [`review-package`](skills/workflow/scripts/review-package) `BASE HEAD [OUT]` writes the review file and exits 2 on a range that can't be what was meant. [`check-weakened`](skills/workflow/scripts/check-weakened) `BASE [HEAD]` lists what can turn a check green without fixing anything and exits 1 when it lists anything. Both are POSIX shell. [`metrics`](skills/workflow/scripts/metrics) `report`, `round`, `escaped` is Python 3 with the standard library. |
-| MCP server | [`sanguity_mcp/tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions. [`server.py`](sanguity_mcp/server.py) serves them. [`selfcheck.py`](sanguity_mcp/selfcheck.py) connects as an agent would. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
+| MCP server | [`sanguity_mcp/tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions. [`server.py`](sanguity_mcp/server.py) serves them. [`selfcheck.py`](sanguity_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](sanguity_mcp/delegate.py) and [`delegate_runner.py`](sanguity_mcp/delegate_runner.py) hand briefs to agy. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
 | Setup | [`bootstrap.py`](bootstrap.py), standard library only. [`AGENTS.md`](AGENTS.md), what any agent reads on opening this folder. [`CLAUDE.md`](CLAUDE.md) imports it and adds the post-mortem rule. `bootstrap.py skills` copies the skills into the checkout for other agents. |
 | MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three agents in [`agents/`](agents/). |
 | Post-mortem | [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) and [`scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box), Python 3 with the standard library and SQLite. |
@@ -280,7 +302,8 @@ and the skill should then be updated.
    If it finds no CLI it says so, and you run `claude plugin validate .` by hand.
 
    ```sh
-   .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py
+   .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_delegate.py
+   # test_delegate.py starts real processes (a fake agy) and takes about a minute and a half
    # on Windows: .venv/Scripts/python
    ```
 
