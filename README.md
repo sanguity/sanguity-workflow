@@ -254,7 +254,10 @@ and the skill should then be updated.
    .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py
    ```
 
-3. Commit and push. Wherever the plugin is installed, run `claude plugin marketplace update sanguity-workflow` and
+3. Reread [How it fits together](#how-it-fits-together) and [What each agent gets](#what-each-agent-gets), and fix
+   any claim the change made false. Adding a section isn't enough: no check can catch a sentence that stopped
+   being true.
+4. Commit and push. Wherever the plugin is installed, run `claude plugin marketplace update sanguity-workflow` and
    `claude plugin update sanguity-workflow@sanguity-workflow`, then restart. Where the server runs, run
    `python bootstrap.py install`, then `stop` and `start`.
 

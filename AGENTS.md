@@ -51,4 +51,6 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 - To test the MCP server itself, use the skill `skills/mcp-test/SKILL.md` and the three agents in `agents/`.
 - A change to the plugin bumps `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
   `pyproject.toml` together. The `plugin_check` tool on `/mcp/dev` checks they agree.
-- Machine-specific values go in environment variables (README → Configuration), never in committed files.
+- Machine-specific values go in environment variables (README, Configuration), never in committed files.
+- Before committing a change, reread README's "How it fits together" and "What each agent gets", and fix any
+  claim the change made false. Adding a new section doesn't do it.
