@@ -124,9 +124,7 @@ def github_issues(pr: int | None = None, branch: str | None = None, base: str = 
             out["warning"] = "GitHub lists at most 100 closing issues for a pull request; there may be more"
     else:
         for ref in (base, branch):
-            if ref.startswith("-"):
-                raise ToolError(f"not a git ref: {ref!r}")
-            _commit(r, ref)
+            _commit(r, ref)  # refuses a ref starting with "-"
         log = git(r, "log", "--format=%B%x00", "--end-of-options", f"{base}..{branch}")
         will, mentioned = refs(log.replace("\x00", "\n"), slug)
         merged, pr_ms = False, None

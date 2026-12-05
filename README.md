@@ -163,13 +163,14 @@ numbers below are the skill's.
   by class before anyone reviews.
 - **Verifying (§4).** Only the tests the change touches, with exit codes captured. Every fix gets revert proof:
   the fix comes out and its test fails, the fix goes back and the test passes. `check-weakened` runs before any
-  combine or merge, and every hit needs a reason.
+  combine or merge, and every hit needs a reason. A long browser check runs in a detached worktree, so edits made
+  while it runs can't fail it.
 - **Reviewing (§6).** One review file per round, depth that follows risk, every finding naming its actor, a
   second agent trying to disprove each finding before the lead sees it, one fixer for the whole list, repeated bugs
   turned into tests, and a stop rule: after three rounds cut code, and tell the owner if round five still gates.
-- **Landing (§5).** Commits without asking, a changelog entry for user-visible changes, pull requests and dev
+- **Landing (§5).** Commits without asking, each ending with the session's co-author trailer, a changelog entry for user-visible changes, pull requests and dev
   redeploys only when the owner says, never a tag without telling the owner, a handoff note when a session ends
-  mid-task, and a post-mortem when it ends done. Issues and milestones: every issue the work does is named with
+  mid-task (it names the memory or skill section holding a standing rule instead of restating it), and a post-mortem when it ends done. Issues and milestones: every issue the work does is named with
   `Closes #N`, the pull request sits on its milestone, and what GitHub doesn't close is closed after the merge.
 - **Models.** Each job has a role (closing check, verifier, implementer, search, and so on) and
   [`models.json`](skills/workflow/models.json) names its Claude Code model and effort, and an Antigravity model where
@@ -188,7 +189,8 @@ sh <sanguity-workflow>/skills/workflow/scripts/check-weakened origin/main HEAD
 sh <sanguity-workflow>/skills/workflow/scripts/review-package origin/main HEAD /tmp/review.md
 ```
 
-The commit attribution trailer comes from the session's own instructions, not from this plugin. Decisions the owner
+The skill tells agents to end each commit with the co-author trailer their session's instructions give, and to
+tell the agents they brief to do the same; the trailer's text comes from those instructions, not from this plugin. Decisions the owner
 makes over time go in the agent's memory for the project, where it has one. Where memory and a skill disagree,
 memory wins, and the skill should then be updated.
 
@@ -237,7 +239,8 @@ All of /mcp, plus:
 ### How it behaves
 
 - Every repository tool takes `repo`, the checkout or worktree to work in. Without it, the tool uses `SANGUITY_REPO`.
-- A wrong input comes back as a tool error with the reason, never a traceback.
+- A wrong input comes back as a tool error with the reason, never a traceback. A git ref starting with `-` is
+  refused before git sees it, since git would read it as an option; the shell scripts refuse one too.
 - `GET /health` answers when the server is up.
 - `python -m sanguity_mcp --stdio main` (or `dev`) serves one endpoint's tools over stdin and stdout instead, for
   clients that launch the server themselves.
@@ -365,7 +368,7 @@ The token figures:
 | MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three agents in [`agents/`](agents/). |
 | Post-mortem | [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) and [`scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box), Python 3 with the standard library and SQLite. |
 | Audit | [`DeterminismAudit.md`](DeterminismAudit.md): which instructions a machine could do, and what became of each. |
-| Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, the model picker and `github_issues` against a fake agy and gh, and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
+| Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, a check that the tools and scripts refuse a git ref that git would read as an option, the model picker and `github_issues` against a fake agy and gh, and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
 
 ## Changing it
 

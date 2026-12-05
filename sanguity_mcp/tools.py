@@ -118,6 +118,11 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
 
 
 def _commit(repo: Path, ref: str) -> str:
+    """The commit a caller's ref names. The tools resolve a caller's ref here before git sees it (the scripts that
+    run_script starts check their own): a ref starting with "-" would be read as an option (`--output=<file>` writes
+    a file), so it is refused."""
+    if not isinstance(ref, str) or not ref or ref.startswith("-"):
+        raise ToolError(f"not a git ref: {ref!r}")
     r = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], cwd=repo, capture_output=True, text=True)
     if r.returncode:
         raise ToolError(f"no such commit in {repo}: {ref}")

@@ -126,18 +126,24 @@ code; when it's unclear, log at each component boundary rather than guessing.
 - UI: `python tests/browser_check.py --part records|views|pages` for the affected part. Agents run only their own
   new checks. The lead runs the three parts once per combined branch, as three background jobs. Screenshots only
   where layout changed, at 412 and 1400 px.
+- Run a browser check that takes minutes in a detached worktree at the commit under test, not in the one you
+  edit: its server reloads files as they change, and an edit made mid-run fails the run.
+  `bc="$SCRATCH/bc-$(git rev-parse --short HEAD)"; git worktree add --detach "$bc" HEAD`, run the check from
+  `$bc`, then `git worktree remove --force "$bc"`.
 - **Before combining or merging:** run `sh <this skill's folder>/scripts/check-weakened BASE HEAD`. Every hit
   needs a reason; one without a reason is a blocking finding. Never weaken a check to get green.
 
 ## 5. Land
 
-- Commit verified work without asking. Subjects say what changed. Put `Closes #N` in the body.
+- Commit verified work without asking. Subjects say what changed. Put `Closes #N` in the body. End each message
+  with the Co-Authored-By trailer your session's instructions give, and tell every agent you brief to do the same.
+  Where the project's memory says otherwise about attribution, memory wins.
 - A user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md.
 - Pull requests only when the owner says so. A tested stack is one PR, rebase-merged after one CI run.
+  Merge-commit subjects name the PR and any conflict decisions.
 - **Watch CI after every PR you open or push to**, without being asked: follow `gh pr checks <N>` until nothing is
   pending (in Claude Code, a Monitor that polls it), fix each failure on the branch, push, and watch again. Report when
   it's green or blocked on something real; the merge is still the owner's.
-  Merge-commit subjects name the PR and any conflict decisions.
 - Redeploying dev (`$SANGUITY_DEV_DEPLOY [branch]`; dev is then at `$SANGUITY_DEV_URL`) changes a shared install:
   ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
 - **Never tag or release without stopping to tell the owner**, even when the release bar is met.
@@ -234,4 +240,6 @@ nobody can show helps costs tokens on every load.
 When a session ends mid-work, leave a short note where the next session will find it: the status comment on the
 tracking issue, or the ledger. Without either, write it to `~/sanguity-handoff/<branch>.md`, outside the
 repository, and say where in your last message. Include the state, links to the issues, branches and SHAs (link, don't copy), the
-open Rulings, the next step and the skills to load. Never include secrets.
+open Rulings, the next step and the skills to load. Never include secrets. For a standing rule (commit
+attribution, when to ask), name the memory note or skill section that holds it rather than paraphrasing it. When
+the next session may not have that memory (another machine, another agent), quote the rule exactly, with its date.

@@ -15,7 +15,7 @@ skipped. A check costs nothing and doesn't get skipped.
 | README, "What changes when Claude uses it" | Replaced about 75 lines with a 5-bullet summary pointing at `SKILL.md` | It retold the skill section by section, including a second copy of the self-check table. Two copies drift. |
 | README, Files table | Dropped "about 150 lines" | A size claim that goes stale on every edit. |
 | SKILL §1 | Delegation rule cut to two sentences | Same meaning, fewer words. |
-| SKILL §5 | Dropped "End with the attribution trailer your session's instructions give" | The harness already injects the trailer into every session. The line restated it. |
+| SKILL §5 | Dropped "End with the attribution trailer your session's instructions give" | The harness already injects the trailer into every session. The line restated it. Restored in 0.9.4: agents followed an older memory note and left the trailer out, so the skill says it again. |
 | SKILL §6 step 1 | Dropped what `review-package` refuses | The script enforces it and says so in its own error. The lead doesn't need to know. |
 | SKILL §6 step 4 | Verifier rules now point to the verifier prompt in `review-round.md` | The rules were written out twice: once in the skill, once in the template the verifier actually gets. |
 | `lean-brief.md` | Dropped the screenshot rule and the broad-`except` rule | The brief already tells the agent to load the skill and follow §3 and §4, which hold both rules. `check-weakened` also flags broad excepts. |

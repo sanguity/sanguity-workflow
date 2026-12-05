@@ -20,7 +20,8 @@ sanguity-workflow repository.
 - Fictional data only. Don't read .env files or real records.
 - Run only the tests your change touches, plus your own new browser checks (a small script against a
   demo server). Don't run the full browser_check; the lead does that once for the combined branch.
-- Commit on your branch, ending each message with the attribution trailer your session's instructions give.
+- Commit on your branch, ending each message with this trailer: `<the Co-Authored-By line from the lead's own
+  session instructions; an agent outside Claude Code has none of its own>`.
 - Don't push, open PRs, redeploy dev, tag, or start subagents.
 
 REPORT (under about 40 lines):

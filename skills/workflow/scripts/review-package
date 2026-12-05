@@ -8,6 +8,7 @@ set -eu
 [ $# -ge 2 ] || { echo "usage: review-package BASE HEAD [OUT]" >&2; exit 2; }
 base=$1 head=$2
 for ref in "$base" "$head"; do
+  case $ref in ''|-*) echo "review-package: not a git ref: $ref" >&2; exit 2 ;; esac
   git rev-parse --verify -q "$ref^{commit}" >/dev/null || { echo "review-package: no such commit: $ref" >&2; exit 2; }
 done
 git merge-base --is-ancestor "$base" "$head" ||

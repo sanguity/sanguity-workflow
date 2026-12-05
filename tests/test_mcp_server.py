@@ -1,5 +1,6 @@
 """Tests for the MCP server: the tools against fixture repositories, the two servers' tool lists, and both HTTP endpoints
 served by uvicorn. Run: `python -m unittest tests/test_mcp_server.py` with the project's dependencies installed."""
+import ast
 import asyncio
 import json
 import os
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mcp import Client  # noqa: E402
 
+from sanguity_mcp import delegate as d  # noqa: E402
 from sanguity_mcp import tools as t  # noqa: E402
 from sanguity_mcp.server import DEV_PATH, MAIN_PATH, build_app, build_dev_server, build_main_server  # noqa: E402
 
@@ -325,6 +327,97 @@ class ToolTests(Fixtures):
         finally:
             if old:
                 os.environ["SANGUITY_REPO"] = old
+
+
+    def test_a_ref_that_looks_like_an_option_is_refused(self):
+        # A caller's ref reaches git; one starting with "-" would be an option (--output=<file> writes a file).
+        f = self.fx["fix"]
+        out = Path(f["path"]) / "written"
+        calls = {
+            "review_package": lambda base, head: t.review_package(base, head, repo=f["path"]),
+            "check_weakened": lambda base, head: t.check_weakened(base, head, repo=f["path"]),
+            "select_tests": lambda base, head: t.select_tests(base, head, repo=f["path"]),
+            "revert_proof": lambda base, head: t.revert_proof(base, head, "true", repo=f["path"]),
+            "self_check": lambda base, head: t.self_check(base, head, repo=f["path"]),
+            "verify_report": lambda base, head: t.verify_report(base, GOOD_REPORT.format(head=head), repo=f["path"]),
+        }
+        for name, call in calls.items():
+            for bad in (f"--output={out}", "-p", "--all", ""):
+                for args in ((bad, f["head"]), (f["base"], bad)):
+                    if name == "verify_report" and args[0] != bad:
+                        continue  # its head comes from the report's sha
+                    with self.subTest(tool=name, args=args):
+                        with self.assertRaises(t.ToolError) as e:
+                            call(*args)
+                        self.assertIn("not a git ref", str(e.exception))
+        for bad in (f"--output={out}", "-p"):
+            with self.subTest(tool="delegate_start", base=bad):
+                with self.assertRaises(t.ToolError) as e:
+                    d.delegate_start("TASK: x", base=bad, branch="ref-guard-test", repo=f["path"])
+                self.assertIn("not a git ref", str(e.exception))
+            for script in ("check-weakened", "review-package"):
+                for args in ([bad, f["head"]], [f["base"], bad]):
+                    with self.subTest(script=script, args=args):
+                        r = t.run_script(script, args, f["path"])
+                        self.assertEqual(r["exit"], 2, r)
+                        self.assertIn("not a git ref", r["stderr"])
+        self.assertFalse(list(Path(f["path"]).glob("written*")))
+
+
+class RefGuard(unittest.TestCase):
+    """Every tool parameter that names a git ref is resolved by _commit (which refuses "-...") before any git call
+    uses it. A static check, so a new tool or a new git call can't skip the guard unnoticed. It goes by line order
+    and by name: a guard in a branch above the use, or the ref passed on under another name, isn't seen, so keep
+    `_commit(r, base)` as the tool's first use of a ref. The runtime test above covers the tools as they are."""
+    REF_PARAMS = {"base", "head", "branch"}
+    # run_script: the shell scripts hand their arguments to git.
+    GIT_CALLS = {"git", "_run_git", "_git_lines", "_branch_exists", "_registered", "_changed", "_added_lines",
+                 "_removed_lines", "run_script", "run", "call", "check_call", "Popen", "check_output"}
+    # delegate_start's branch is a new branch name: _check_branch refuses "-..." and anything check-ref-format won't.
+    CHECKED_ELSEWHERE = {("delegate_start", "branch"): "_check_branch"}
+
+    def test_refs_are_resolved_before_git_sees_them(self):
+        import sanguity_mcp
+        src = Path(sanguity_mcp.__file__).parent
+        seen = 0
+        for py in sorted(src.glob("*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"))
+            funcs = (ast.FunctionDef, ast.AsyncFunctionDef)  # nested ones too: server.py defines tools inside build_*
+            for fn in [n for n in ast.walk(tree) if isinstance(n, funcs) and not n.name.startswith("_")]:
+                params = {a.arg for a in fn.args.args + fn.args.kwonlyargs} & self.REF_PARAMS
+                for param in params:
+                    guard = self.CHECKED_ELSEWHERE.get((fn.name, param), "_commit")
+                    guarded = self._guard_lines(fn, param, guard)
+                    for call in ast.walk(fn):
+                        if not (isinstance(call, ast.Call) and self._name(call.func) in self.GIT_CALLS):
+                            continue
+                        passed = call.args + [k.value for k in call.keywords]
+                        if not any(isinstance(x, ast.Name) and x.id == param for a in passed for x in ast.walk(a)):
+                            continue
+                        seen += 1
+                        with self.subTest(file=py.name, function=fn.name, param=param, line=call.lineno):
+                            self.assertTrue(guarded and min(guarded) < call.lineno,
+                                            f"{py.name}:{call.lineno} passes {param} to git before {guard}() checks it")
+        self.assertGreater(seen, 3)  # the walk found the calls it is meant to check
+
+    @staticmethod
+    def _name(func):
+        return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+    def _guard_lines(self, fn, param, guard):
+        lines = []
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and self._name(node.func) == guard and any(
+                    isinstance(x, ast.Name) and x.id == param for a in node.args for x in ast.walk(a)):
+                lines.append(node.lineno)
+            # for ref in (base, branch): _commit(r, ref)
+            if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and any(
+                    isinstance(x, ast.Name) and x.id == param for x in ast.walk(node.iter)):
+                for c in ast.walk(node):
+                    if isinstance(c, ast.Call) and self._name(c.func) == guard and any(
+                            isinstance(a, ast.Name) and a.id == node.target.id for a in c.args):
+                        lines.append(c.lineno)
+        return lines
 
 
 class ServerTests(Fixtures):
