@@ -134,6 +134,9 @@ code; when it's unclear, log at each component boundary rather than guessing.
 - Commit verified work without asking. Subjects say what changed. Put `Closes #N` in the body.
 - A user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md.
 - Pull requests only when the owner says so. A tested stack is one PR, rebase-merged after one CI run.
+- **Watch CI after every PR you open or push to**, without being asked: follow `gh pr checks <N>` until nothing is
+  pending (in Claude Code, a Monitor that polls it), fix each failure on the branch, push, and watch again. Report when
+  it's green or blocked on something real; the merge is still the owner's.
   Merge-commit subjects name the PR and any conflict decisions.
 - Redeploying dev (`$SANGUITY_DEV_DEPLOY [branch]`; dev is then at `$SANGUITY_DEV_URL`) changes a shared install:
   ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
