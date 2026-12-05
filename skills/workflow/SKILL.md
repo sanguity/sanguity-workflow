@@ -100,6 +100,7 @@ code; when it's unclear, log at each component boundary rather than guessing.
 - Redeploying dev (`$SANGUITY_DEV_DEPLOY [branch]`; dev is then at `$SANGUITY_DEV_URL`) changes a shared install:
   ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
 - **Never tag or release without stopping to tell the owner**, even when the release bar is met.
+- When the task is done, run the `sanguity-workflow:post-mortem` skill before your final message.
 
 ## 6. Review rounds that converge
 

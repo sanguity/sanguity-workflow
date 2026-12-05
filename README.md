@@ -9,7 +9,7 @@ CLI, Cursor, Copilot, or another that reads `AGENTS.md`), and say *"set this pro
 [`bootstrap.py`](bootstrap.py), which installs the MCP server, starts it, checks it answers, and wires it into that
 agent. By hand, the same thing is `python bootstrap.py setup --client <your agent>`. See [Setup](#setup).
 
-It holds the skill `sanguity-workflow:workflow`, plus three reference files, three scripts, an [MCP
+It holds the skill `sanguity-workflow:workflow`, a [post-mortem](#the-suggestion-box) skill, reference files, scripts, an [MCP
 server](#mcp-server) that offers the workflow's deterministic steps as tools, and a second skill with three agents
 for [testing MCP servers](#testing-an-mcp-server). There's no code that runs by itself:
 no hooks, and the server runs only when you start it. Nothing goes over the network, except a GitHub query when
@@ -95,7 +95,9 @@ The token figures:
 | [`skills/workflow/scripts/metrics`](skills/workflow/scripts/metrics) | `report`, `round`, `escaped`: the measurements above. Reads Claude Code's transcripts and, with `--github`, the `gh` CLI. Writes only its log. Python 3, standard library. |
 | [`sanguity_mcp/`](sanguity_mcp/server.py) | The MCP server: [`tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions, [`server.py`](sanguity_mcp/server.py) serves them on two endpoints. See [MCP server](#mcp-server). |
 | [`tests/test_mcp_server.py`](tests/test_mcp_server.py) | The server's tests: the tools against fixture repositories, both endpoints over HTTP. |
-| [`bootstrap.py`](bootstrap.py), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md) | Setup for any agent: see [Setup](#setup). `tests/test_bootstrap.py` tests the configs it writes. |
+| [`bootstrap.py`](bootstrap.py), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md) | Setup for any agent: see [Setup](#setup). `tests/test_bootstrap.py` tests the configs it writes. CLAUDE.md also tells Claude to run the post-mortem after every task. |
+| [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) | After every completed task, and when you check the suggestion box. See [The suggestion box](#the-suggestion-box). |
+| [`skills/post-mortem/scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box) | Records and reviews the suggestion box, a SQLite database. Python 3, standard library. `tests/test_suggestion_box.py` tests it. |
 | [`.mcp.json`](.mcp.json) | Tells Claude Code where the server's `/mcp` endpoint is, so the plugin's tools reach every session and agent once the server runs. |
 | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) | When testing an MCP server we develop: how to run the three testers in order and what to do with the verdict. |
 | [`agents/`](agents/) | The three testers: [`mcp-blackbox-tester`](agents/mcp-blackbox-tester.md), [`mcp-whitebox-tester`](agents/mcp-whitebox-tester.md), [`mcp-ux-tester`](agents/mcp-ux-tester.md). See [Testing an MCP server](#testing-an-mcp-server). |
@@ -177,6 +179,29 @@ Each agent's report has a fixed shape so the next can parse it. The main session
 agents don't call each other. Run it from a session with the plugin installed: "use mcp-test on
 http://127.0.0.1:8765/mcp and /mcp/dev".
 
+## The suggestion box
+
+After every completed task, Claude runs the `sanguity-workflow:post-mortem` skill. This repository's
+[`CLAUDE.md`](CLAUDE.md) and the workflow skill's §5 both say so. It looks back over the session for what got in its
+way and records each cause in the suggestion box:
+
+- **pain**: something failed or blocked it.
+- **friction**: it worked, but slowly or awkwardly.
+- **suggestion**: a change you, Claude or the plugin could make to make the work easier.
+
+Each entry names an area, the evidence, what it cost, a proposed fix and who can make it. When the same thing happens
+again, Claude adds a sighting to the existing entry instead of a new one. A task with nothing to report is recorded
+too, so the review shows how often work runs clean.
+
+After a run of work, ask Claude to *"check the suggestion box"*. It runs the summary, which ranks open entries by
+severity times sightings and groups them by area, and works through them with you. Each one ends fixed, accepted for
+later, won't fix, or a duplicate. A fixed entry that is seen again reopens on its own. By hand:
+
+```sh
+python3 skills/post-mortem/scripts/suggestion-box summary
+python3 skills/post-mortem/scripts/suggestion-box export --format md     # a table for an issue
+```
+
 ## Configuration
 
 Values that belong to one machine aren't in this repository. Set them where Claude Code runs, for example under
@@ -189,6 +214,7 @@ having no dev install.
 | `SANGUITY_DEV_URL` | Where the dev install can be reached after a deploy. | none |
 | `SANGUITY_METRICS_LOG` | Where `metrics` keeps logged review rounds and escaped bugs. | `~/.claude/sanguity-metrics.jsonl` |
 | `SANGUITY_TRANSCRIPTS` | A glob of the Claude Code project folders that hold Sanguity's transcripts. | `~/.claude/projects/-work-sanguity*` |
+| `SANGUITY_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/sanguity-suggestions.db` |
 | `SANGUITY_REPO` | The Sanguity checkout the MCP tools work in when a call names no `repo`. `--repo` sets it. | none |
 | `SANGUITY_MCP_PORT`, `SANGUITY_MCP_HOST` | Where the MCP server listens. `.mcp.json` reads the port too. | `8765`, `127.0.0.1` |
 
