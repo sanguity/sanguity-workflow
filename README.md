@@ -177,8 +177,9 @@ numbers below are the skill's.
   [`models.json`](skills/workflow/models.json) names its Claude Code model and effort, and an Antigravity model where
   one helps. The pick follows the job: a small change takes less effort, a security risk the security-review
   model, and a class failing twice climbs a ladder. Fable is never picked, only offered (`ask_first`) for the owner
-  to approve. Each PR review or closing check gets a second opinion from another model family through Antigravity,
-  and `metrics_round` records which model found what, so the table can follow results.
+  to approve. Each PR review or closing check gets a second opinion from another model family through Antigravity.
+  One self-contained implement or fix brief at a time goes to a Claude model through Antigravity while that has
+  quota, so it runs on Google's quota rather than the Anthropic plan. `metrics_round` records which model found what, so the table can follow results.
 - **Ultracode.** When Claude Code's ultracode is on, only batches and closing checks become workflow scripts, each
   launch is announced with its agent count and time and kept to about 15 agents, and scripts stop wherever the
   lead's judgment is needed.
@@ -328,7 +329,7 @@ Values that belong to one machine aren't in this repository. All are optional.
 | `SANGUITY_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
 | `SANGUITY_AGY_CLI` | The Antigravity CLI `delegate_start` and `models` run. | `agy` on PATH, else `~/.local/bin/agy` |
 | `SANGUITY_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku` to stop it even offering Fable. | `fable,opus,sonnet,haiku` |
-| `SANGUITY_CLAUDE_SHORT` | Set (e.g. `1`) while Claude usage is short: `models` puts Antigravity first for `implement` and `fix`. | unset |
+| `SANGUITY_CLAUDE_SHORT` | Set (e.g. `1`) while Claude usage is short: `models` puts Antigravity first for `implement` and `fix` even when its pick is a Gemini model. Without it, they prefer Antigravity only for its Claude models. | unset |
 | `SANGUITY_GH_CLI` | The GitHub CLI `github_issues` and `metrics report --github` run. | `gh` on PATH |
 | `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. `metrics report --by change` reads the jobs from here too. | `~/.cache/sanguity-workflow/delegate` |
 | `SANGUITY_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |

@@ -225,9 +225,12 @@ now and with quota left. Without the tool, read models.json as its `about` says.
 - **A second opinion:** beside each PR review or closing-check round, hand the same prompt to Antigravity as a
   review job on the `second-opinion` model, with the package in `read_paths` so agy can open it. Another model
   family misses different things. Verify its findings like any others.
-- Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. When the owner says Claude
-  usage is short, a self-contained `implement` or `fix` brief can go there. With `SANGUITY_CLAUDE_SHORT=1` set, the
-  tool says so itself (`prefer: "antigravity"`) for those roles, so the owner needn't tell every session.
+- Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. So when `models` answers
+  `prefer: "antigravity"` for `implement` or `fix`, it has a Claude model there with quota: send one self-contained
+  brief to it with `delegate_start`. Only one job runs at a time, so other slices of a batch, a brief that needs
+  this session's context, and any brief while `delegate_start` says busy take the Claude pick. Review its diff like
+  any agent's. With `SANGUITY_CLAUDE_SHORT=1` set, those roles prefer Antigravity even when its pick is a Gemini
+  model, so the owner needn't tell every session when Claude usage is short.
 - The owner can leave a model out with `SANGUITY_CLAUDE_MODELS` (e.g. `opus,sonnet,haiku` where Fable costs credits).
 
 ## Reports

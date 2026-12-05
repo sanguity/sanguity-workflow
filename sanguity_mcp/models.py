@@ -8,7 +8,9 @@ processes at once can wipe its sign-in token: while a delegated job runs, the la
 
 A role's choice can shift with the job: `size="small"` takes its `small` list, `risk=True` its `risky` role, and
 `escalate=n` the n-th step of its `escalate` ladder. A model under `ask_first` (Fable) is never picked, only offered:
-the owner approves it each time. With $SANGUITY_CLAUDE_SHORT set, roles marked `short` prefer Antigravity.
+the owner approves it each time. Roles marked `prefer_antigravity_claude` prefer Antigravity whenever its pick is a
+Claude model with quota, since that runs on Google's quota. With $SANGUITY_CLAUDE_SHORT set, roles marked `short`
+prefer Antigravity whatever model it picks.
 """
 from __future__ import annotations
 
@@ -254,6 +256,12 @@ def pick(entry: dict, claude: list[str], ag: dict, size: str | None = None, esca
                          "Claude agent")
         else:
             notes.append("SANGUITY_CLAUDE_SHORT is set, but no Antigravity model is free: use the Claude pick")
+    elif entry.get("prefer_antigravity_claude") and a_pick and group_of(a_pick["model"]) == CLAUDE_GROUP:
+        res["prefer"] = "antigravity"
+        notes.append("a Claude model through Antigravity has quota: delegate one self-contained brief to it "
+                     "(delegate_start), on Google's quota rather than the owner's Anthropic plan. Only one job at a "
+                     "time: further slices, a brief that needs this session's context, or a busy delegate_start take "
+                     "the Claude pick")
     if ask:
         res["ask_first"] = ask
     if notes:
