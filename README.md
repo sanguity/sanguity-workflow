@@ -28,8 +28,9 @@ flowchart LR
   running a command. The [determinism audit](DeterminismAudit.md) decided which steps those are. It says which
   model takes which job, can hand a brief or a review to the Antigravity CLI (`agy`, on a Google AI Pro plan) and
   check what comes back, and sets the issues a pull request closes against its milestone.
-- **Metrics** read Claude Code's transcripts (its workflow agents' too) and a log of review rounds to show whether the workflow makes changes
-  cheaper without letting more bugs through.
+- **Metrics** read Claude Code's transcripts (its workflow agents' too), delegated Antigravity jobs' results and a log
+  of review rounds to show whether the workflow makes changes cheaper without letting more bugs through, per agent
+  and per change.
 - **The post-mortem** runs after every task. It records what got in the agent's way in the suggestion box, which the
   owner reviews with an agent after a run of work.
 
@@ -216,7 +217,7 @@ process serves two streamable HTTP endpoints:
 - `verify_report`: an agent's report against `git log` and `check-weakened`.
 - `metrics_round`: takes the findings and derives the counts, with who reviewed and which model found each one.
 - `metrics_escaped`
-- `metrics_report`
+- `metrics_report`: per agent and period, or `by="change"` for what each branch or pull request cost.
 - `metrics_next`: what §6 step 8 says to do now.
 - `delegate_start`, `delegate_status`, `delegate_cancel`: see
   [Handing a brief to Antigravity](#handing-a-brief-to-antigravity).
@@ -328,8 +329,8 @@ Values that belong to one machine aren't in this repository. All are optional.
 | `SANGUITY_AGY_CLI` | The Antigravity CLI `delegate_start` and `models` run. | `agy` on PATH, else `~/.local/bin/agy` |
 | `SANGUITY_CLAUDE_MODELS` | The Claude Code models `models` may pick or offer, e.g. `opus,sonnet,haiku` to stop it even offering Fable. | `fable,opus,sonnet,haiku` |
 | `SANGUITY_CLAUDE_SHORT` | Set (e.g. `1`) while Claude usage is short: `models` puts Antigravity first for `implement` and `fix`. | unset |
-| `SANGUITY_GH_CLI` | The GitHub CLI `github_issues` runs. | `gh` on PATH |
-| `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. | `~/.cache/sanguity-workflow/delegate` |
+| `SANGUITY_GH_CLI` | The GitHub CLI `github_issues` and `metrics report --github` run. | `gh` on PATH |
+| `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. `metrics report --by change` reads the jobs from here too. | `~/.cache/sanguity-workflow/delegate` |
 | `SANGUITY_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |
 
 ## Outcomes, and how they're measured
@@ -344,6 +345,7 @@ that misses more safety or privacy bugs has failed, whatever its other numbers s
 | Less noise reaching the lead | `--rejected` against all verified findings | one closing check returned 77 gating and 256 other findings, all checked by hand | none set: watch that the verifier rejects false alarms, and that few relayed findings turn out wrong |
 | Repeated bugs become tests | `--tests-added` | not recorded | rising while the same classes stop recurring |
 | Nothing slips past merge | `metrics escaped`; GitHub `bug` issues as a rough proxy | 370 issues labelled `bug` by 2026-12-04 | falling |
+| Cheaper changes | `metrics report --by change`: each branch or pull request's lead and agent tokens, from the transcripts | 30 changes from 2026-11-23 to 2026-12-04: median 7.5M fresh tokens per change, 458k per 100 lines changed, median 6 agents | falling per change and per 100 lines, with review rounds and escaped bugs no worse |
 | Cheaper agents | Claude Code transcripts, read automatically | 1,283 agents from 2026-11-17 to 2026-12-04. Median peak context 159k tokens, 18% of agents above 300k. Median fresh tokens 168k. 0.51 full browser-check runs per agent | 5% or fewer above 300k; fewer fresh tokens per agent; about no full browser-check runs by agents (the lead runs it once per combined branch) |
 
 The targets are proposals to test, not facts. They live in `TARGETS` at the top of the `metrics` script, and the
@@ -353,6 +355,7 @@ baseline. Keep the steps that paid off and remove the ones that didn't.
 ```sh
 python3 skills/workflow/scripts/metrics report --split 2026-12-05 --github   # before and after the plugin
 python3 skills/workflow/scripts/metrics report --since 2026-11-17            # week by week
+python3 skills/workflow/scripts/metrics report --by change --split 2026-12-05 --github --limit 20   # cost per change
 python3 skills/workflow/scripts/metrics report --json                        # for other tools
 ```
 
@@ -361,25 +364,40 @@ The token figures:
 - **Fresh** is new input plus output. It's the cost that matters.
 - **Processed** adds the cached context that is re-read on every call.
 
+Cost per change (`--by change`) ties tokens to the branch they were spent on: every transcript line names its git
+branch.
+- A lead's calls on a placeholder (a fresh worktree's branch, a detached HEAD, main) go to the next branch the
+  session works on, or the last one when none follows.
+- A subagent, a pull request the session linked and an Antigravity job it started with `delegate_start` go where the
+  lead's call just before them went, whatever branch a subagent itself used. A job counts once, with Google's tokens
+  apart from Anthropic's; listing or polling jobs doesn't count.
+- A call copied into a resumed session's transcript counts once.
+- Branches that went into one pull request are one change: from the pull requests the transcripts link, and with
+  `--github` from GitHub, which also gives each its size. A branch used again after more than a week is a new change.
+- A branch with no pull request, no logged round and under 100k fresh tokens is listed as a stray and left out of
+  the medians. Calls on no branch at all are reported as one figure per period.
+- Log review rounds with the branch or the pull request's number as `--change`, so they join; an issue number can't.
+
 ## Files
 
 | Part | Files |
 |---|---|
 | Workflow | [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md), the whole workflow. Its references: [`lean-brief.md`](skills/workflow/lean-brief.md), a one-page brief for a parallel agent with the report it returns. [`review-round.md`](skills/workflow/review-round.md), the reviewer and verifier prompts and the findings table. [`design-review.md`](skills/workflow/design-review.md), for changes that touch pages. [`models.json`](skills/workflow/models.json), which model takes which role. |
-| Workflow scripts | [`review-package`](skills/workflow/scripts/review-package) `BASE HEAD [OUT]` writes the review file and exits 2 on a range that can't be what was meant. [`check-weakened`](skills/workflow/scripts/check-weakened) `BASE [HEAD]` lists what can turn a check green without fixing anything and exits 1 when it lists anything. Both are POSIX shell. [`metrics`](skills/workflow/scripts/metrics) `report`, `round`, `escaped` is Python 3 with the standard library. |
+| Workflow scripts | [`review-package`](skills/workflow/scripts/review-package) `BASE HEAD [OUT]` writes the review file and exits 2 on a range that can't be what was meant. [`check-weakened`](skills/workflow/scripts/check-weakened) `BASE [HEAD]` lists what can turn a check green without fixing anything and exits 1 when it lists anything. Both are POSIX shell. [`metrics`](skills/workflow/scripts/metrics) `report` (per agent and period, or `--by change`), `round`, `escaped` is Python 3 with the standard library. |
 | MCP server | [`sanguity_mcp/tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions. [`server.py`](sanguity_mcp/server.py) serves them. [`selfcheck.py`](sanguity_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](sanguity_mcp/delegate.py) and [`delegate_runner.py`](sanguity_mcp/delegate_runner.py) hand briefs to the Antigravity CLI. [`models.py`](sanguity_mcp/models.py) picks a model for a role. [`github.py`](sanguity_mcp/github.py) reads issues and milestones. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
 | Setup | [`bootstrap.py`](bootstrap.py), standard library only. [`AGENTS.md`](AGENTS.md), what any agent reads on opening this folder. [`CLAUDE.md`](CLAUDE.md) imports it and adds the post-mortem rule; [`GEMINI.md`](GEMINI.md) imports it for Gemini CLI. `bootstrap.py skills` copies the skills into the checkout for other agents. |
 | MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three `mcp-*` agents in [`agents/`](agents/). |
 | App testing | [`skills/app-test/SKILL.md`](skills/app-test/SKILL.md) and [`agents/app-user-tester.md`](agents/app-user-tester.md). |
 | Post-mortem | [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) and [`scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box), Python 3 with the standard library and SQLite. |
 | Audit | [`DeterminismAudit.md`](DeterminismAudit.md): which instructions a machine could do, and what became of each. |
-| Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, a check that the tools and scripts refuse a git ref that git would read as an option, the model picker and `github_issues` against a fake agy and gh, and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
+| Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, a check that the tools and scripts refuse a git ref that git would read as an option, the model picker and `github_issues` against a fake agy and gh, cost per change from synthetic transcripts ([`test_metrics.py`](tests/test_metrics.py)), and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
 
 ## Changing it
 
 1. Edit the files, and bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
-   `pyproject.toml`.
-2. Run the tests, then the `plugin_check` tool on `/mcp/dev`. It checks the versions agree, the skill and agent files
+   `pyproject.toml`. Other sessions release too: `git fetch` first, and bump past origin/main's version.
+2. Run the tests, then the `plugin_check` tool on `/mcp/dev`. It checks the versions agree and are past origin/main's
+   (as of the last fetch) when the tree differs from it, the skill and agent files
    have their frontmatter, links to files and to headings (`#section`) resolve, the shell scripts parse, the Python
    compiles, every file is LF, and `.mcp.json` parses. Then it runs `claude plugin validate` with `SANGUITY_CLAUDE_CLI`,
    else the `claude` on PATH, else the newest copy the Claude desktop app bundles. A failed validation, or a warning not
@@ -387,7 +405,7 @@ The token figures:
    counted. If it finds no CLI it says so, and you run `claude plugin validate .` by hand.
 
    ```sh
-   .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_delegate.py
+   .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_delegate.py
    # test_delegate.py starts real processes (a fake agy) and takes about a minute and a half
    # on Windows: .venv/Scripts/python
    ```

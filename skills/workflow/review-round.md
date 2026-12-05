@@ -6,7 +6,7 @@ evidence, never your own verdict.
 ```
 CONTEXT: Sanguity, a self-hosted app holding a household's medical records. <What this code does, who may
   call it (role, share link, phone secret), what it writes.>
-PACKAGE: <path from scripts/review-package BASE HEAD>; round <n>. Read it first. Look outside the diff only
+PACKAGE: <path from the review_package tool, or <this skill's folder>/scripts/review-package BASE HEAD>; round <n>. Read it first. Look outside the diff only
   for a named risk, and say which.
 CONTRACT: <the issue's Done when, copied>
 TASK: find defects, not style. For each finding, give:

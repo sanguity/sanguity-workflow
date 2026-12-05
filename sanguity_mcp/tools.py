@@ -613,12 +613,20 @@ def metrics_escaped(change: str, found_by: str, cls: str = "", issue: int | None
     return {"logged": res["stdout"].strip(), "log": metrics_log_path()}
 
 
-def metrics_report(split: str | None = None, since: str | None = None, github: bool = False) -> dict[str, Any]:
+def metrics_report(split: str | None = None, since: str | None = None, github: bool = False, by: str | None = None,
+                   limit: int | None = None) -> dict[str, Any]:
     """The workflow's measurements: agents' token use and full browser-check runs from Claude Code's transcripts, review
     rounds and escaped bugs from the log, and with github=True the count of bug issues. split compares before and after a
-    date (YYYY-MM-DD); without it, by ISO week."""
+    date (YYYY-MM-DD); without it, by ISO week. by="change" reports cost per change instead: each branch (or the pull
+    request its branches went into) with its lead's and agents' fresh tokens, Antigravity jobs, review rounds and, with
+    github=True, its size; limit keeps the latest N changes in the list."""
+    if by not in (None, "change"):
+        raise ToolError(f"by must be 'change' or left out, not {by!r}")
+    if limit is not None and (by != "change" or limit < 0):
+        raise ToolError("limit goes with by='change' and is 0 or more")
     args = ["report", "--json"] + (["--split", split] if split else []) + (["--since", since] if since else []) + \
-           (["--github"] if github else [])
+           (["--github"] if github else []) + (["--by", by] if by else []) + \
+           (["--limit", str(limit)] if limit is not None else [])
     res = run_script("metrics", args, timeout=600)
     if res["exit"]:
         raise ToolError((res["stderr"] or res["stdout"]).strip())
@@ -793,8 +801,39 @@ def crlf_files(root: Path) -> list[str]:
     return out
 
 
+def _version(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v or ""))
+
+
+def version_against_origin(root: Path, mine: str | None) -> str | None:
+    """A problem when origin/main (as last fetched) already has this version or a later one while this tree differs
+    from it: another session released first. None when there's no origin/main, or nothing to say."""
+    shown = subprocess.run(["git", "show", "origin/main:.claude-plugin/plugin.json"], cwd=root, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace")
+    if shown.returncode:
+        return None
+    try:
+        theirs = json.loads(shown.stdout).get("version")
+    except json.JSONDecodeError:
+        return None
+    if not theirs or not mine or _version(mine) > _version(theirs):
+        return None
+    differs = subprocess.run(["git", "diff", "--quiet", "origin/main", "--", "."], cwd=root,
+                             capture_output=True).returncode == 1
+    if not differs:
+        return None
+    behind = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"], cwd=root,
+                            capture_output=True).returncode == 0
+    clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "."], cwd=root, capture_output=True).returncode == 0
+    if behind and clean:  # only behind origin/main, with nothing of its own: a pull, not a release
+        return None
+    return (f"origin/main already has version {theirs} (as of the last git fetch) and this tree differs from it, but "
+            f"plugin.json says {mine}: git fetch, rebase onto origin/main, and bump past its version")
+
+
 def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[str, Any]:
-    """Check this plugin's own files before a commit: the three versions agree, every skill and agent file has its
+    """Check this plugin's own files before a commit: the three versions agree and, when the tree differs from
+    origin/main, are past its version (another session may have released first), every skill and agent file has its
     frontmatter (name, description) and each agent a body, every relative link in the markdown resolves, the shell scripts
     parse (`sh -n`), the Python compiles, and .mcp.json parses. Then, unless validate is false, runs `claude plugin
     validate` with the CLI on PATH or the copy the Claude desktop app bundles: a failed validation or a warning not known
@@ -817,6 +856,9 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
         m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
         if not m or m.group(1) != plugin.get("version"):
             problems.append(f"pyproject.toml version {m.group(1) if m else 'missing'} isn't plugin.json's {plugin.get('version')}")
+    behind = version_against_origin(PLUGIN_ROOT, plugin.get("version"))
+    if behind:
+        problems.append(behind)
     skills =sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
     agents = sorted((PLUGIN_ROOT / "agents").glob("*.md")) if (PLUGIN_ROOT / "agents").is_dir() else []
     if not skills:

@@ -42,7 +42,36 @@ gone=$(git diff --diff-filter=D --name-only "$base" "$head" -- tests/)
 $gone
 "
 
-ci=$(git diff -U0 "$base" "$head" -- .github/workflows/ | grep -E '^-[^-].*(run:|python )' || true)
+# A removed run line is reported unless an added run line in the same file keeps every word of it and adds only
+# words that aren't flags (a file appended to a py_compile list, say). A comment, or an added flag such as --ignore,
+# -k or --collect-only, doesn't excuse it, and each added line excuses one removed line at most.
+ci=$(git diff -U0 "$base" "$head" -- .github/workflows/ | awk '
+  /^\+\+\+ / { f = substr($0, 7); next }
+  /^--- / { next }
+  /^-/ { if ($0 ~ /(run:|python )/) { nr++; rf[nr] = f; rl[nr] = substr($0, 2) } next }
+  /^\+/ { na++; af[na] = f; al[na] = substr($0, 2); next }
+  END {
+    for (i = 1; i <= nr; i++) {
+      kept = 0
+      n = split(rl[i], tok, /[ \t]+/)
+      split("", need)
+      for (k = 1; k <= n; k++) if (tok[k] != "") need[tok[k]] = 1
+      for (j = 1; j <= na && !kept; j++) {
+        if (af[j] != rf[i] || used[j]) continue
+        if (al[j] !~ /(run:|python )/ || al[j] ~ /^[ \t]*#/) continue
+        split("", have)
+        m = split(al[j], words, /[ \t]+/)
+        ok = 1
+        for (k = 1; k <= m; k++) {
+          have[words[k]] = 1
+          if (words[k] ~ /^-/ && !(words[k] in need)) ok = 0
+        }
+        for (k = 1; k <= n && ok; k++) if (tok[k] != "" && !(tok[k] in have)) ok = 0
+        if (ok) { kept = 1; used[j] = 1 }
+      }
+      if (!kept) print "-" rl[i]
+    }
+  }')
 [ -z "$ci" ] || say "CI lines removed (check each still runs somewhere):
 $ci
 "

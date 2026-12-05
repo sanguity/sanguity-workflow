@@ -389,6 +389,77 @@ class ToolTests(Fixtures):
         self.assertFalse(list(Path(f["path"]).glob("written*")))
 
 
+def git_repo(tmp: Path) -> callable:
+    """A throwaway repository in tmp, and a runner for git in it."""
+    import subprocess as sp
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+    def run(*a):
+        return sp.run(["git", *a], cwd=tmp, check=True, capture_output=True, text=True, env=env).stdout.strip()
+    run("init", "-q", "-b", "main")
+    run("config", "core.autocrlf", "false")
+    return run
+
+
+class CheckWeakenedCI(unittest.TestCase):
+    def test_a_ci_line_that_keeps_every_word_is_not_a_removal(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cw-ci-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = git_repo(tmp)
+        wf = tmp / ".github" / "workflows" / "check.yml"
+        wf.parent.mkdir(parents=True)
+        def check(before, after):
+            wf.write_text("jobs:\n" + before, encoding="utf-8", newline="\n")
+            run("add", "-A")
+            run("commit", "-q", "--allow-empty", "-m", "base")
+            base = run("rev-parse", "HEAD")
+            wf.write_text("jobs:\n" + after, encoding="utf-8", newline="\n")
+            run("commit", "-q", "--allow-empty", "-am", "head")
+            return t.check_weakened(base, "HEAD", repo=str(tmp))["output"]
+        out = check("      - run: python -m py_compile a.py b.py\n      - run: python tests/test_x.py\n",
+                    "      - run: python -m py_compile a.py b.py c.py\n")
+        self.assertIn("test_x.py", out)  # really removed
+        self.assertNotIn("py_compile a.py b.py\n", out + "\n")  # rewritten with every word kept, and a file added
+        for after in ("      - run: pytest tests/ --ignore=tests/test_pay.py\n",  # a flag that skips tests
+                      "      - run: pytest --collect-only tests/\n",
+                      "      # - run: pytest tests/   (off for now)\n"):  # a comment
+            with self.subTest(after=after):
+                self.assertIn("- run: pytest tests/", check("      - run: pytest tests/\n", after))
+        # One added line can't excuse the same command removed from two jobs.
+        out = check("      - run: python -m unittest discover tests\n      - run: python -m unittest discover tests\n",
+                    "      - run: python -m unittest discover tests extra\n      - run: echo skipped\n")
+        self.assertIn("unittest discover tests", out)
+
+
+class VersionAgainstOrigin(unittest.TestCase):
+    def test_a_version_origin_main_already_has_is_a_problem(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ver-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        run = git_repo(tmp)
+        (tmp / ".claude-plugin").mkdir()
+        manifest = tmp / ".claude-plugin" / "plugin.json"
+        manifest.write_text('{"version": "0.11.0"}', encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-q", "-m", "0.11.0")
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.0"))  # no origin/main
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.0"))  # the same tree: nothing to release
+        (tmp / "x.txt").write_text("change", encoding="utf-8")
+        run("add", "x.txt")
+        self.assertIn("already has version 0.11.0", t.version_against_origin(tmp, "0.11.0"))
+        self.assertIn("already has version 0.11.0", t.version_against_origin(tmp, "0.9.6"))
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.1"))
+        self.assertIsNone(t.version_against_origin(tmp, "0.12.0"))
+        # A clean checkout that is only behind origin/main: a pull, not a problem.
+        run("reset", "-q", "--hard", "HEAD")
+        manifest.write_text('{"version": "0.11.1"}', encoding="utf-8")
+        run("commit", "-q", "-am", "0.11.1")
+        run("update-ref", "refs/remotes/origin/main", "HEAD")
+        run("reset", "-q", "--hard", "HEAD~1")
+        self.assertIsNone(t.version_against_origin(tmp, "0.11.0"))
+
+
 class RefGuard(unittest.TestCase):
     """Every tool parameter that names a git ref is resolved by _commit (which refuses "-...") before any git call
     uses it. A static check, so a new tool or a new git call can't skip the guard unnoticed. It goes by line order

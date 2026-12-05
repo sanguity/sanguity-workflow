@@ -59,16 +59,18 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 
 - The plugin is described in README.md; the workflow is `skills/workflow/SKILL.md`.
 - Server code is `sanguity_mcp/`; tests are `.venv` python
-  `-m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_delegate.py`
+  `-m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_metrics.py tests/test_delegate.py`
   (test_delegate.py starts real processes and takes about a minute and a half).
 - To test the MCP server itself, use the skill `skills/mcp-test/SKILL.md` and the three `mcp-*` agents in `agents/`.
 - To test the Sanguity app as its users, use the skill `skills/app-test/SKILL.md` and `agents/app-user-tester.md`.
 - A change to the plugin bumps `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
-  `pyproject.toml` together. The `plugin_check` tool on `/mcp/dev` checks they agree, and runs
-  `claude plugin validate` when it can find the CLI.
+  `pyproject.toml` together, past origin/main's: other sessions release too, so `git fetch` first. The `plugin_check`
+  tool on `/mcp/dev` checks they agree and are past origin/main's, and runs `claude plugin validate` when it can find
+  the CLI.
 - Machine-specific values go in environment variables (README, Configuration), never in committed files.
 - When you edit through a script rather than an edit tool, write the script to a temp file with your file-writing
-  tool and run it. Shell heredocs here can turn `\n` in the script into real newlines. Have the script check that
-  each replacement happened exactly once.
+  tool and run it, even where your harness says to prefer the shell. Git Bash heredocs here mangle backslashes, quoted
+  ones (`<<'EOF'`) included: `\\` becomes `\`, and `\n` can become a real newline, so an escape in the script silently
+  changes. Have the script check that each replacement happened exactly once.
 - Before committing a change, reread README's "How it fits together" and "What each agent gets", and fix any
   claim the change made false. Adding a new section doesn't do it.

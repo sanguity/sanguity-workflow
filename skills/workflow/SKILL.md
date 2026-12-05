@@ -141,6 +141,10 @@ code; when it's unclear, log at each component boundary rather than guessing.
   with the Co-Authored-By trailer your session's instructions give, and tell every agent you brief to do the same.
   Where the project's memory says otherwise about attribution, memory wins.
 - A user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md.
+- A structural edit of a large shared file (re-indenting or moving blocks of `tests/browser_check.py`) conflicts with
+  every open PR touching it. Check them first (`gh pr list --json number,files --jq '.[] | select(any(.files[];
+  .path == "<path>")) | .number'`; a `--search` matches text, not changed files), then land the structural commit
+  first and alone, or keep it last in a stack and redo it on the new main rather than rebase it.
 - Pull requests only when the owner says so. A tested stack is one PR, rebase-merged after one CI run.
   Merge-commit subjects name the PR and any conflict decisions.
 - **Watch CI after every PR you open or push to**, without being asked: follow `gh pr checks <N>` until nothing is
@@ -184,7 +188,9 @@ Changes on GitHub are seen by everyone watching the repository. Beyond what this
 5. **Sort:** gating means a regression in a path the round changed, data safety, privacy, security, or an
    accessibility blocker. Everything else gets one issue each in *Redesign backlog* (#20), labelled `polish`,
    `pre-existing`, `palette`, or `privacy` (a trade-off needing the owner). A data-safety fault that predates the
-   round, in a path the round didn't change, goes to the backlog as `pre-existing,safety`. Requirements the
+   round, in a path the round didn't change, goes to the backlog as `pre-existing,safety`. Findings bundled into one
+   issue (a closing check's issue per area) take the most serious label of any of them (`security`, `privacy`,
+   `safety`), or those items get their own issue: the release bar reads labels. Requirements the
    reviewer could not verify from the diff come back as their own list, and the lead settles each. Then log the
    round (see [Measuring](#measuring)).
 6. **Fix with one agent** given the whole list of gating findings, not one agent per finding. Then run one scoped
@@ -239,7 +245,7 @@ now and with quota left. Without the tool, read models.json as its `about` says.
 
 Whether this workflow pays is measured, not assumed. Claude Code agents' token use and full browser-check runs come from
 their transcripts on their own; other agents' runs aren't measured. Two things only you can record, with `python3 <this skill's folder>/scripts/metrics`:
-- **After sorting each review round:** `metrics round --change <issue, PR or branch> --round <n> --gating <n>
+- **After sorting each review round:** `metrics round --change <branch or PR number> --round <n> --gating <n>
   --other <n> --confirmed <n> --rejected <n> --unresolved <n> --fix-induced <n> --tests-added <n> --classes <ids>`.
   `--fix-induced` counts gating findings in code the previous round's fixes added. Add who reviewed, as the `models`
   tool picked it: `--role pr-review --model opus --effort high`. With the `metrics_round` tool, give `findings` with
@@ -249,8 +255,9 @@ their transcripts on their own; other agents' runs aren't measured. Two things o
 - **When a bug turns up in merged code:** `metrics escaped --change <the change it got through, or unknown>
   --found-by owner|dev|review|ci|user --class <id> --issue <n>`.
 
-At the end of a milestone, or every ten changes or so, run `metrics report --split 2026-12-05 --github` and put
-its numbers in the status comment. A step that shows no gain after a fair trial gets proposed for removal: a step
+At the end of a milestone, or every ten changes or so, run `metrics report --split 2026-12-05 --github` and
+`metrics report --by change --split 2026-12-05 --github --limit 20` (cost per change; it needs the branch or PR as
+`--change` above), and put their numbers in the status comment. A step that shows no gain after a fair trial gets proposed for removal: a step
 nobody can show helps costs tokens on every load.
 
 ## Handing off
