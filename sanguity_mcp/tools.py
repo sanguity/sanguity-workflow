@@ -623,7 +623,12 @@ def plugin_check() -> dict[str, Any]:
         problems.append("marketplace.json lists no plugin with plugin.json's name")
     elif entry.get("version") != plugin.get("version"):
         problems.append(f"versions differ: plugin.json {plugin.get('version')}, marketplace.json {entry.get('version')}")
-    skills = sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
+    pyproject = PLUGIN_ROOT / "pyproject.toml"
+    if pyproject.exists():
+        m = re.search(r'^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"), re.M)
+        if not m or m.group(1) != plugin.get("version"):
+            problems.append(f"pyproject.toml version {m.group(1) if m else 'missing'} isn't plugin.json's {plugin.get('version')}")
+    skills =sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
     agents = sorted((PLUGIN_ROOT / "agents").glob("*.md")) if (PLUGIN_ROOT / "agents").is_dir() else []
     if not skills:
         problems.append("no skills/*/SKILL.md")

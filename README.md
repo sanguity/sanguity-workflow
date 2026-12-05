@@ -4,6 +4,11 @@ A Claude Code plugin that teaches Claude how to work on [Sanguity](https://githu
 take an issue to a merged change with as few wasted tokens and review rounds as possible, and without shipping the
 kinds of bugs Sanguity's reviews have found before.
 
+**Quick start, with any agent.** Clone this repository, open it in your coding agent (Claude Code, Codex, Gemini
+CLI, Cursor, Copilot, or another that reads `AGENTS.md`), and say *"set this project up"*. The agent runs
+[`bootstrap.py`](bootstrap.py), which installs the MCP server, starts it, checks it answers, and wires it into that
+agent. By hand, the same thing is `python bootstrap.py setup --client <your agent>`. See [Setup](#setup).
+
 It holds the skill `sanguity-workflow:workflow`, plus three reference files, three scripts, an [MCP
 server](#mcp-server) that offers the workflow's deterministic steps as tools, and a second skill with three agents
 for [testing MCP servers](#testing-an-mcp-server). There's no code that runs by itself:
@@ -90,6 +95,7 @@ The token figures:
 | [`skills/workflow/scripts/metrics`](skills/workflow/scripts/metrics) | `report`, `round`, `escaped`: the measurements above. Reads Claude Code's transcripts and, with `--github`, the `gh` CLI. Writes only its log. Python 3, standard library. |
 | [`sanguity_mcp/`](sanguity_mcp/server.py) | The MCP server: [`tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions, [`server.py`](sanguity_mcp/server.py) serves them on two endpoints. See [MCP server](#mcp-server). |
 | [`tests/test_mcp_server.py`](tests/test_mcp_server.py) | The server's tests: the tools against fixture repositories, both endpoints over HTTP. |
+| [`bootstrap.py`](bootstrap.py), [`AGENTS.md`](AGENTS.md), [`CLAUDE.md`](CLAUDE.md) | Setup for any agent: see [Setup](#setup). `tests/test_bootstrap.py` tests the configs it writes. |
 | [`.mcp.json`](.mcp.json) | Tells Claude Code where the server's `/mcp` endpoint is, so the plugin's tools reach every session and agent once the server runs. |
 | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) | When testing an MCP server we develop: how to run the three testers in order and what to do with the verdict. |
 | [`agents/`](agents/) | The three testers: [`mcp-blackbox-tester`](agents/mcp-blackbox-tester.md), [`mcp-whitebox-tester`](agents/mcp-whitebox-tester.md), [`mcp-ux-tester`](agents/mcp-ux-tester.md). See [Testing an MCP server](#testing-an-mcp-server). |
@@ -116,25 +122,44 @@ HTTP, stateless. One process serves two endpoints:
 Every repository tool takes `repo`, the checkout or worktree to work in; without it, `SANGUITY_REPO`. A wrong
 input comes back as a tool error with the reason, never a traceback. `GET /health` answers when the server is up.
 
-Install and run it beside the plugin, on the machine where Claude Code runs:
+With `--stdio main` or `--stdio dev`, the server instead serves one endpoint's tools over stdin and stdout, for
+agents that launch it themselves. The server binds to 127.0.0.1, and the SDK refuses requests whose Host isn't local.
+
+### Setup
+
+[`bootstrap.py`](bootstrap.py) does it all, needs only Python 3.11 or later, and is safe to run again.
+[`AGENTS.md`](AGENTS.md) tells agents to run it when asked to set the project up; [`CLAUDE.md`](CLAUDE.md) points
+Claude Code at the same file.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -e .      # needs Python 3.11 or later
-.venv/bin/sanguity-workflow-mcp --repo ~/work/sanguity   # http://127.0.0.1:8765/mcp and /mcp/dev
+python bootstrap.py setup --client codex --repo ~/work/sanguity
 ```
 
-`python -m sanguity_mcp` does the same. Claude Code connects to `/mcp` on its own through `.mcp.json`; while the
-server is down it shows the plugin's server as failed, and `/mcp reconnect all` picks it up once started. To use the
-development endpoint in a session, add it by hand:
+It checks for git and `sh`, creates `.venv`, installs the server, starts it in the background on
+http://127.0.0.1:8765, connects to every endpoint the way an agent would, and lists the tools. Then it wires each
+`--client`:
+
+| Client | How it connects | What `connect` does |
+|---|---|---|
+| `claude`, `copilot` | HTTP, through the project's [`.mcp.json`](.mcp.json). The server must be running. | Nothing to write. With `--dev`, adds the dev endpoint (`claude mcp add --scope local`, or `.vscode/mcp.json`). |
+| `codex` | stdio: Codex starts the server. | Writes `.codex/config.toml`, read for trusted projects. |
+| `gemini` | stdio: Gemini CLI starts the server. | Writes `.gemini/settings.json`, and makes `AGENTS.md` its context file. |
+| `cursor` | stdio: Cursor starts the server. | Writes `.cursor/mcp.json`. |
+
+The written files hold this machine's paths, so they are git-ignored. `connect` keeps whatever else those files
+hold and replaces only its own entries. It never writes your user-level agent config; it prints what to add.
+
+| Command | Does |
+|---|---|
+| `python bootstrap.py status` | Running or not, installed or not, and the Sanguity checkout in use. |
+| `python bootstrap.py start` / `stop` | The background HTTP server. Run `start` again after a reboot. Log: `.sanguity-mcp/server.log`. |
+| `python bootstrap.py verify [--dev]` | Lists the tools over HTTP and stdio, as an agent sees them. |
+| `python bootstrap.py connect <client> [--dev]` | Only the wiring, for another agent. |
+
+`--repo` is remembered. Without it, a sibling folder named `sanguity` is used if it is a git checkout. Tests:
 
 ```sh
-claude mcp add --transport http sanguity-workflow-dev http://127.0.0.1:8765/mcp/dev
-```
-
-The server binds to 127.0.0.1 and the SDK refuses requests whose Host isn't local. Tests:
-
-```sh
-.venv/bin/python -m unittest tests/test_mcp_server.py
+.venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py
 ```
 
 ## Testing an MCP server
@@ -183,7 +208,8 @@ Code to load it.
 
 ## Changing it
 
-1. Edit the files, and bump `version` in both `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
+1. Edit the files, and bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
+   `pyproject.toml`.
 2. Run `claude plugin validate .` and the server's tests (or the `plugin_check` tool on `/mcp/dev`), then commit
    and push.
 3. Wherever it's installed, run `claude plugin marketplace update sanguity-workflow` and

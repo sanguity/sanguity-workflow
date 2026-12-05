@@ -7,7 +7,9 @@ Two Streamable HTTP endpoints in one process:
              the plugin's own checks, the metrics log and the determinism audit's status.
 
 Run with `python -m sanguity_mcp` (see --help), or import build_app() into another ASGI host. Both endpoints are
-stateless: a request carries everything, so a restart loses nothing and a client needs no session.
+stateless: a request carries everything, so a restart loses nothing and a client needs no session. With
+`--stdio main` or `--stdio dev`, one endpoint's tools are served over stdio instead, for clients that launch the
+server themselves. bootstrap.py at the project root wires either form into an agent.
 """
 from __future__ import annotations
 
@@ -146,9 +148,16 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=int(os.environ.get("SANGUITY_MCP_PORT", DEFAULT_PORT)))
     ap.add_argument("--repo", help="the Sanguity checkout tools use when a call gives no repo (sets SANGUITY_REPO)")
     ap.add_argument("--log-level", default="info")
+    ap.add_argument("--stdio", choices=("main", "dev"),
+                    help="serve one endpoint's tools over stdin and stdout instead of HTTP, for clients that start the "
+                         "server themselves (main = the /mcp tools, dev = the /mcp/dev tools)")
     a = ap.parse_args(argv)
     if a.repo:
         os.environ["SANGUITY_REPO"] = a.repo
+    if a.stdio:
+        # Nothing may be printed to stdout here: it carries the protocol.
+        (build_dev_server() if a.stdio == "dev" else build_main_server()).run("stdio")
+        return
     import uvicorn
     print(f"sanguity-workflow {version()}: http://{a.host}:{a.port}{MAIN_PATH} (agents) and "
           f"http://{a.host}:{a.port}{DEV_PATH} (development)", flush=True)

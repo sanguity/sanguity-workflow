@@ -4,3 +4,9 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+# bootstrap.py: server state, and client configs that hold this machine's paths
+.sanguity-mcp/
+.codex/
+.gemini/
+.cursor/
+.vscode/mcp.json
