@@ -607,10 +607,106 @@ def manifests() -> dict[str, Any]:
     return {"plugin": plugin, "marketplace": market}
 
 
-def plugin_check() -> dict[str, Any]:
-    """Check this plugin's own files before a commit: the two manifests agree on name and version, every skill and agent
-    file has its frontmatter (name, description) and each agent a body, every relative link in the markdown resolves, the shell scripts parse (`sh -n`), the Python
-    compiles, and .mcp.json parses. Does what the README's "Changing it" asks before `claude plugin validate`."""
+# Warnings `claude plugin validate` gives this plugin on purpose, with the reason. Anything else is reported.
+EXPECTED_VALIDATE_WARNINGS = (
+    (re.compile(r"CLAUDE\.md at the plugin root is not loaded"),
+     "CLAUDE.md is for sessions opened in this folder; plugin users get the same rule from the workflow skill"),
+)
+
+
+def _version_key(path: Path) -> tuple:
+    """Sort key for a bundled CLI: the claude-code/<version>/ folder it sits in, then its modification time."""
+    nums: tuple = ()
+    for part in path.parts:
+        if re.fullmatch(r"\d+(\.\d+)+", part):
+            nums = tuple(int(x) for x in part.split("."))
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0
+    return (nums, mtime)
+
+
+def find_claude_cli() -> tuple[str | None, str]:
+    """The Claude Code CLI to run `plugin validate` with, and where it was found: $SANGUITY_CLAUDE_CLI, then `claude` on
+    PATH, then the newest copy the Claude desktop app bundles. The bundled copy's folder changes with each app update,
+    which is why PATH can't simply point at it."""
+    env = os.environ.get("SANGUITY_CLAUDE_CLI")
+    if env:
+        p = Path(os.path.expanduser(env))
+        return (str(p), "SANGUITY_CLAUDE_CLI") if p.is_file() else (None, f"SANGUITY_CLAUDE_CLI is set but {env} isn't a file")
+    on_path = shutil.which("claude")
+    if on_path:
+        return on_path, "PATH"
+    patterns = []
+    if os.environ.get("LOCALAPPDATA"):
+        patterns.append(Path(os.environ["LOCALAPPDATA"]) / "Claude-Data")
+    patterns += [Path.home() / "Library" / "Application Support" / "Claude-Data", Path.home() / ".claude" / "local"]
+    found: list[Path] = []
+    for base in patterns:
+        if base.is_dir():
+            found += [p for p in base.glob("*/claude-code/*/*/claude*") if p.is_file() and p.stem == "claude"]
+            found += [p for p in base.glob("claude*") if p.is_file() and p.stem == "claude"]
+    if found:
+        best = max(found, key=_version_key)
+        return str(best), "bundled with the Claude desktop app"
+    return None, "no claude CLI: not on PATH, not bundled with the desktop app, SANGUITY_CLAUDE_CLI not set"
+
+
+def parse_validate(output: str) -> dict[str, list[str]]:
+    """Split `claude plugin validate` output into its errors, warnings and plugin-directory findings (first line of each)."""
+    out: dict[str, list[str]] = {"errors": [], "warnings": [], "directory": []}
+    section = None
+    for line in output.splitlines():
+        stripped = line.strip()
+        # Headings: "Found 1 warning:", "Found 2 errors:", "Found 2 plugin directory warnings:".
+        m = re.search(r"Found \d+ .*?(problem|error|warning)", stripped)
+        if m:
+            if "plugin directory" in stripped:
+                section = "directory"
+            else:
+                section = "warnings" if m.group(1) == "warning" else "errors"
+            continue
+        # The CLI's bullet is U+276F, shown as ">" on a legacy code page.
+        bullet = re.match(r"^[>❯›•*-]\s+(.*)$", stripped)
+        if bullet and section:
+            out[section].append(bullet.group(1).strip())
+        elif stripped and not line.startswith(" ") and not stripped.startswith(("Fix:",)):
+            section = None
+    return out
+
+
+def run_validate(timeout: int = 180) -> dict[str, Any]:
+    """Run `claude plugin validate` on this plugin and sort what it says: expected warnings, other warnings, errors, and
+    findings that only matter for a submission to the public plugin directory."""
+    cli, where = find_claude_cli()
+    if not cli:
+        return {"ran": False, "reason": where}
+    try:
+        r = subprocess.run([cli, "plugin", "validate", str(PLUGIN_ROOT)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, cwd=PLUGIN_ROOT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ran": False, "cli": cli, "found_by": where, "reason": f"couldn't run: {e}"}
+    parsed = parse_validate(r.stdout + "\n" + r.stderr)
+    expected, unexpected = [], []
+    for w in parsed["warnings"]:
+        why = next((reason for rx, reason in EXPECTED_VALIDATE_WARNINGS if rx.search(w)), None)
+        (expected if why else unexpected).append(f"{w} (expected: {why})" if why else w)
+    version = subprocess.run([cli, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=60).stdout.strip()
+    return {"ran": True, "cli": cli, "found_by": where, "cli_version": version, "exit": r.returncode,
+            "passed": r.returncode == 0, "errors": parsed["errors"], "warnings": unexpected,
+            "expected_warnings": expected, "directory_only": parsed["directory"],
+            "output": _tail(r.stdout.strip(), 2500) if r.returncode else ""}
+
+
+def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[str, Any]:
+    """Check this plugin's own files before a commit: the three versions agree, every skill and agent file has its
+    frontmatter (name, description) and each agent a body, every relative link in the markdown resolves, the shell scripts
+    parse (`sh -n`), the Python compiles, and .mcp.json parses. Then, unless validate is false, runs `claude plugin
+    validate` with the CLI on PATH or the copy the Claude desktop app bundles: a failed validation or a warning not known
+    to be expected is a problem. Findings that only matter for the public plugin directory are listed, not counted. When
+    no CLI is found the check says so; require_validate makes that a problem."""
     problems: list[str] = []
     try:
         m = manifests()
@@ -675,8 +771,22 @@ def plugin_check() -> dict[str, Any]:
                 problems.append(".mcp.json has no mcpServers")
         except json.JSONDecodeError as e:
             problems.append(f".mcp.json isn't JSON: {e}")
-    return {"ok": not problems, "problems": problems, "version": plugin.get("version"), "name": plugin.get("name"),
-            "next": "claude plugin validate . ; then commit and push (README, Changing it)"}
+    result: dict[str, Any] = {"version": plugin.get("version"), "name": plugin.get("name")}
+    if validate:
+        v = run_validate()
+        result["validate"] = v
+        if not v["ran"]:
+            if require_validate:
+                problems.append(f"claude plugin validate didn't run: {v['reason']}")
+        else:
+            if not v["passed"]:
+                problems.append(f"claude plugin validate failed (exit {v['exit']})")
+            problems += [f"validate error: {e}" for e in v["errors"]]
+            problems += [f"validate warning: {w}" for w in v["warnings"]]
+    ran = result.get("validate", {}).get("ran")
+    result["next"] = ("commit and push (README, Changing it)" if ran else
+                      "run `claude plugin validate .` by hand, then commit and push (README, Changing it)")
+    return {"ok": not problems, "problems": problems, **result}
 
 
 def metrics_log(last: int = 20) -> dict[str, Any]:

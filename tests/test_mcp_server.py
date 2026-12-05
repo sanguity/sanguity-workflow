@@ -206,6 +206,69 @@ class ToolTests(Fixtures):
         r = t.plugin_check()
         self.assertEqual(r["problems"], [])
         self.assertTrue(r["ok"])
+        if r["validate"]["ran"]:  # the real CLI: passed, and the only warning is the one we expect
+            self.assertTrue(r["validate"]["passed"])
+            self.assertEqual(r["validate"]["warnings"], [])
+        else:
+            self.assertIn("validate", r["next"])
+            self.assertFalse(t.plugin_check(require_validate=True)["ok"])
+
+    def test_parse_validate_reads_real_output(self):
+        text = (Path(__file__).parent / "fixtures" / "plugin-validate-2.1.335.txt").read_text(encoding="utf-8")
+        p = t.parse_validate(text)
+        self.assertEqual(p["errors"], [])
+        self.assertEqual(len(p["warnings"]), 1)
+        self.assertIn("CLAUDE.md at the plugin root", p["warnings"][0])
+        self.assertEqual(len(p["directory"]), 3)  # license (refused), icon and privacy URL (warnings)
+        self.assertTrue(any("LICENSE_MISSING" in d for d in p["directory"]))
+        self.assertFalse(any("skills:" in x for x in p["warnings"] + p["directory"]))  # "Provides:" isn't a finding
+        legacy = text.replace("❯", ">")  # what a cp1252 console shows
+        self.assertEqual(t.parse_validate(legacy), p)
+        errs = t.parse_validate("✘ Found 2 errors:\n\n  ❯ a\n  ❯ b\n\nProvides:\n  ❯ skills: x\n")
+        self.assertEqual(errs["errors"], ["a", "b"])
+
+    def test_find_claude_cli_prefers_the_env_var(self):
+        fake = Path(self.fx["fix"]["path"]) / "claude.exe"
+        fake.write_text("", encoding="utf-8")
+        old = os.environ.get("SANGUITY_CLAUDE_CLI")
+        try:
+            os.environ["SANGUITY_CLAUDE_CLI"] = str(fake)
+            self.assertEqual(t.find_claude_cli(), (str(fake), "SANGUITY_CLAUDE_CLI"))
+            os.environ["SANGUITY_CLAUDE_CLI"] = str(fake) + ".missing"
+            cli, why = t.find_claude_cli()
+            self.assertIsNone(cli)
+            self.assertIn("isn't a file", why)
+            r = t.plugin_check(require_validate=True)
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("didn't run" in x for x in r["problems"]))
+        finally:
+            if old is None:
+                os.environ.pop("SANGUITY_CLAUDE_CLI", None)
+            else:
+                os.environ["SANGUITY_CLAUDE_CLI"] = old
+            fake.unlink()
+
+    def test_bundled_cli_newest_version_wins(self):
+        appdata = Path(tempfile.mkdtemp(prefix="appdata-"))
+        self.addCleanup(shutil.rmtree, appdata, True)
+        for v in ("2.1.9", "2.1.335", "2.1.40"):  # 2.1.335 is newest, though not last as text
+            d = appdata / "Claude-Data" / "claude_x" / "claude-code" / v / "abc"
+            d.mkdir(parents=True)
+            (d / "claude.exe").write_text("", encoding="utf-8")
+        saved = {k: os.environ.get(k) for k in ("SANGUITY_CLAUDE_CLI", "LOCALAPPDATA", "PATH")}
+        try:
+            os.environ.pop("SANGUITY_CLAUDE_CLI", None)
+            os.environ["PATH"] = ""
+            os.environ["LOCALAPPDATA"] = str(appdata)
+            cli, why = t.find_claude_cli()
+            self.assertIn(os.path.join("claude-code", "2.1.335"), cli)
+            self.assertIn("bundled", why)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_audit_status_lists_every_candidate(self):
         r = t.audit_status()

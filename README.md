@@ -225,6 +225,7 @@ treats the machine as having no dev install.
 | `SANGUITY_METRICS_LOG` | Where `metrics` keeps logged review rounds and escaped bugs. | `~/.claude/sanguity-metrics.jsonl` |
 | `SANGUITY_TRANSCRIPTS` | A glob of the Claude Code project folders that hold Sanguity's transcripts. | `~/.claude/projects/-work-sanguity*` |
 | `SANGUITY_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/sanguity-suggestions.db` |
+| `SANGUITY_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
 
 The commit attribution trailer comes from the session's own instructions, not from this plugin. Decisions the
 owner makes over time are kept in Claude's memory for the project. Where memory and a skill disagree, memory wins,
@@ -247,8 +248,11 @@ and the skill should then be updated.
 
 1. Edit the files, and bump `version` in `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` and
    `pyproject.toml`.
-2. Run the tests and `claude plugin validate .`. The `plugin_check` tool on `/mcp/dev` checks the versions agree,
-   the skill and agent files have their frontmatter, and the links resolve.
+2. Run the tests, then the `plugin_check` tool on `/mcp/dev`. It checks the versions agree, the skill and agent
+   files have their frontmatter, and the links resolve. Then it runs `claude plugin validate`, with the `claude` on
+   PATH or else the newest copy the Claude desktop app bundles. A failed validation, or a warning not on its list of
+   expected ones, is a problem. Findings that only matter for the public plugin directory are listed, not counted.
+   If it finds no CLI it says so, and you run `claude plugin validate .` by hand.
 
    ```sh
    .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py
