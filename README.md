@@ -25,9 +25,10 @@ flowchart LR
   the path from issue to merge: sizing, firm rules, a self-check, tests that bite, review rounds that converge, and
   landing. They guide, but they don't enforce: the checks that must always hold live in Sanguity's own tests and CI.
 - **The MCP server** does the steps that need no judgment, so an agent calls a tool instead of reading a passage and
-  running a command. The [determinism audit](DeterminismAudit.md) decided which steps those are. It can also hand
-  a lean brief to the Antigravity CLI (`agy`, Gemini on a Google AI Pro plan) and check what comes back.
-- **Metrics** read Claude Code's transcripts and a log of review rounds to show whether the workflow makes changes
+  running a command. The [determinism audit](DeterminismAudit.md) decided which steps those are. It says which
+  model takes which job, can hand a brief or a review to the Antigravity CLI (`agy`, on a Google AI Pro plan) and
+  check what comes back, and sets the issues a pull request closes against its milestone.
+- **Metrics** read Claude Code's transcripts (its workflow agents' too) and a log of review rounds to show whether the workflow makes changes
   cheaper without letting more bugs through.
 - **The post-mortem** runs after every task. It records what got in the agent's way in the suggestion box, which the
   owner reviews with an agent after a run of work.
@@ -35,7 +36,8 @@ flowchart LR
 Nothing here changes the Sanguity repository's tracked files. The tools read its git history, and `revert_proof`
 works in a temporary worktree it removes afterwards. `delegate_start` adds a branch and a worktree for each job (see
 [Handing a brief to Antigravity](#handing-a-brief-to-antigravity)). Outside this repository's own folder, the tools
-write only a review file in the temp folder, the metrics log, the suggestion-box database and delegated jobs' state.
+write only a review file in the temp folder, the metrics log, the suggestion-box database, and delegated jobs' state
+and the models cache. `github_issues` reads GitHub and changes nothing there.
 For agents other than Claude Code, `bootstrap.py` also puts the skills and MCP configs in the checkout as untracked
 files, and lists the ones it creates in the checkout's `.git/info/exclude` (see
 [Setup in detail](#setup-in-detail)). `delegate_start` does the same in each job's worktree.
@@ -76,7 +78,7 @@ Code afterwards. The plugin's `.mcp.json` points at the server setup started, so
 | Workflow skill | Loaded when a Sanguity task matches | Read as a file when the task calls for it | Copied to the checkout's `.agents/skills`. Antigravity and Codex load it from there. Tell the others (below). |
 | Post-mortem after each task | Yes: the workflow skill and `CLAUDE.md` ask for it | Yes, from `CLAUDE.md` | Yes: the workflow skill asks for it. `sanguity-post-mortem` is copied beside it. In this folder, `AGENTS.md` asks too. |
 | MCP testing agents | Yes | No | No |
-| Token metrics | Yes | Yes | No: `metrics` reads Claude Code transcripts only |
+| Token metrics | Yes, workflow agents included | Yes | No: `metrics` reads Claude Code transcripts only |
 
 Agents that don't load skills from `.agents/skills` (Gemini CLI, Cursor, Copilot) need telling, in your prompt or
 their own instructions: "for Sanguity work, read `.agents/skills/sanguity-workflow/SKILL.md`".
@@ -167,7 +169,15 @@ numbers below are the skill's.
   turned into tests, and a stop rule: after three rounds cut code, and tell the owner if round five still gates.
 - **Landing (§5).** Commits without asking, a changelog entry for user-visible changes, pull requests and dev
   redeploys only when the owner says, never a tag without telling the owner, a handoff note when a session ends
-  mid-task, and a post-mortem when it ends done.
+  mid-task, and a post-mortem when it ends done. Issues and milestones: every issue the work does is named with
+  `Closes #N`, the pull request sits on its milestone, and what GitHub doesn't close is closed after the merge.
+- **Models.** Each job has a role (closing check, verifier, implementer, search, and so on) and
+  [`models.json`](skills/workflow/models.json) names its Claude Code model and effort, and an Antigravity model where
+  one helps. Fable is kept for closing checks, security re-reviews and design choices. Each PR review or closing
+  check gets a second opinion from another model family through Antigravity.
+- **Ultracode.** When Claude Code's ultracode is on, only batches and closing checks become workflow scripts, each
+  launch is announced with its agent count and time and kept to about 15 agents, and scripts stop wherever the
+  lead's judgment is needed.
 
 When the MCP server is connected, the skill tells the agent to use its tools for the steps above that need no
 judgment. Without the server, the same steps run through the scripts in `skills/workflow/scripts/`, from a Sanguity
@@ -206,6 +216,12 @@ process serves two streamable HTTP endpoints:
 - `metrics_next`: what §6 step 8 says to do now.
 - `delegate_start`, `delegate_status`, `delegate_cancel`: see
   [Handing a brief to Antigravity](#handing-a-brief-to-antigravity).
+- `models`: the model for each role, from [`models.json`](skills/workflow/models.json), checked against what agy
+  offers now and how much quota it has left. Antigravity is asked at most every ten minutes unless
+  `refresh=true`, and never while a delegated job runs.
+- `github_issues`: for a pull request or a branch, which issues it will close, which open issues on its milestone
+  it won't, and which it closes from another milestone. After the merge, the `gh` commands that close what is
+  left and the milestone. It reads GitHub through `gh` and changes nothing.
 
 ### Tools on /mcp/dev
 
@@ -235,12 +251,18 @@ your Google AI Pro plan) and returns a job id straight away. It needs agy: Gemin
 branch and a worktree for the job, beside the checkout in `<checkout>-delegate/`, and puts the skills and an MCP
 config for that worktree in it, so agy works the way the brief says. agy runs in the background with its permission
 prompts approved, in that worktree only, for up to `timeout_minutes` (60 by default, at most 1440). `model` and
-`effort` are passed to agy when given.
+`effort` are passed to agy when given; `models` names a model for each role.
+
+A job is a change (`kind="change"`, the default) or a review (`kind="review"`). A review job's `base` is the commit
+under review; agy reads and runs what it likes but changes nothing, and ends with its findings. `read_paths` adds
+files outside the worktree to what agy may read, such as the review package. That is how a PR
+review or closing check gets its second opinion from another model family.
 
 `delegate_status` says how a job is going. When it ends, it gives agy's reply, the commits, the diff stat, and a
 `verification`: `verify_report` on the reply's REPORT block, plus whether the reported HEAD is the branch tip and
 nothing is left uncommitted. Passing verification means the report is honest, not that the work is good: review it
-as any agent's work, then merge the branch or drop it with the command it gives. `delegate_cancel` stops a job and
+as any agent's work, then merge the branch or drop it with the command it gives. A review job's verification only
+checks that it changed nothing. `delegate_cancel` stops a job and
 keeps its branch.
 
 Only one delegated job runs at a time on a machine: a second `delegate_start` is refused while one runs, because two
@@ -297,8 +319,10 @@ Values that belong to one machine aren't in this repository. All are optional.
 | `SANGUITY_TRANSCRIPTS` | A glob of the Claude Code project folders that hold Sanguity's transcripts. | `~/.claude/projects/-work-sanguity*` |
 | `SANGUITY_SUGGESTIONS_DB` | The suggestion box's SQLite database. | `~/.claude/sanguity-suggestions.db` |
 | `SANGUITY_CLAUDE_CLI` | The Claude Code CLI `plugin_check` validates with. | `claude` on PATH, else the desktop app's newest bundled copy |
-| `SANGUITY_AGY_CLI` | The Antigravity CLI `delegate_start` runs. | `agy` on PATH, else `~/.local/bin/agy` |
-| `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs. | `~/.cache/sanguity-workflow/delegate` |
+| `SANGUITY_AGY_CLI` | The Antigravity CLI `delegate_start` and `models` run. | `agy` on PATH, else `~/.local/bin/agy` |
+| `SANGUITY_CLAUDE_MODELS` | The Claude Code models `models` may pick, e.g. `opus,sonnet,haiku` where Fable costs usage credits. | `fable,opus,sonnet,haiku` |
+| `SANGUITY_GH_CLI` | The GitHub CLI `github_issues` runs. | `gh` on PATH |
+| `SANGUITY_DELEGATE_DIR` | Where delegated jobs keep their state and logs, and `models` its cache. | `~/.cache/sanguity-workflow/delegate` |
 | `SANGUITY_DELEGATE_WORKTREES` | Where delegated jobs' worktrees go. | `<checkout>-delegate/` beside the checkout |
 
 ## Outcomes, and how they're measured
@@ -334,14 +358,14 @@ The token figures:
 
 | Part | Files |
 |---|---|
-| Workflow | [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md), the whole workflow. Its references: [`lean-brief.md`](skills/workflow/lean-brief.md), a one-page brief for a parallel agent with the report it returns. [`review-round.md`](skills/workflow/review-round.md), the reviewer and verifier prompts and the findings table. [`design-review.md`](skills/workflow/design-review.md), for changes that touch pages. |
+| Workflow | [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md), the whole workflow. Its references: [`lean-brief.md`](skills/workflow/lean-brief.md), a one-page brief for a parallel agent with the report it returns. [`review-round.md`](skills/workflow/review-round.md), the reviewer and verifier prompts and the findings table. [`design-review.md`](skills/workflow/design-review.md), for changes that touch pages. [`models.json`](skills/workflow/models.json), which model takes which role. |
 | Workflow scripts | [`review-package`](skills/workflow/scripts/review-package) `BASE HEAD [OUT]` writes the review file and exits 2 on a range that can't be what was meant. [`check-weakened`](skills/workflow/scripts/check-weakened) `BASE [HEAD]` lists what can turn a check green without fixing anything and exits 1 when it lists anything. Both are POSIX shell. [`metrics`](skills/workflow/scripts/metrics) `report`, `round`, `escaped` is Python 3 with the standard library. |
-| MCP server | [`sanguity_mcp/tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions. [`server.py`](sanguity_mcp/server.py) serves them. [`selfcheck.py`](sanguity_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](sanguity_mcp/delegate.py) and [`delegate_runner.py`](sanguity_mcp/delegate_runner.py) hand briefs to the Antigravity CLI. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
+| MCP server | [`sanguity_mcp/tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions. [`server.py`](sanguity_mcp/server.py) serves them. [`selfcheck.py`](sanguity_mcp/selfcheck.py) connects as an agent would. [`delegate.py`](sanguity_mcp/delegate.py) and [`delegate_runner.py`](sanguity_mcp/delegate_runner.py) hand briefs to the Antigravity CLI. [`models.py`](sanguity_mcp/models.py) picks a model for a role. [`github.py`](sanguity_mcp/github.py) reads issues and milestones. [`pyproject.toml`](pyproject.toml) declares the package. [`.mcp.json`](.mcp.json) tells Claude Code and Copilot where `/mcp` is. |
 | Setup | [`bootstrap.py`](bootstrap.py), standard library only. [`AGENTS.md`](AGENTS.md), what any agent reads on opening this folder. [`CLAUDE.md`](CLAUDE.md) imports it and adds the post-mortem rule; [`GEMINI.md`](GEMINI.md) imports it for Gemini CLI. `bootstrap.py skills` copies the skills into the checkout for other agents. |
 | MCP testing | [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) and the three agents in [`agents/`](agents/). |
 | Post-mortem | [`skills/post-mortem/SKILL.md`](skills/post-mortem/SKILL.md) and [`scripts/suggestion-box`](skills/post-mortem/scripts/suggestion-box), Python 3 with the standard library and SQLite. |
 | Audit | [`DeterminismAudit.md`](DeterminismAudit.md): which instructions a machine could do, and what became of each. |
-| Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
+| Tests | [`tests/`](tests/): the server's tools against fixture repositories and both endpoints over HTTP, the configs setup writes, the suggestion box, the model picker and `github_issues` against a fake agy and gh, and delegated jobs against a fake agy ([`test_delegate.py`](tests/test_delegate.py)). |
 
 ## Changing it
 
@@ -355,7 +379,7 @@ The token figures:
    counted. If it finds no CLI it says so, and you run `claude plugin validate .` by hand.
 
    ```sh
-   .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_delegate.py
+   .venv/bin/python -m unittest tests/test_mcp_server.py tests/test_bootstrap.py tests/test_suggestion_box.py tests/test_models.py tests/test_github.py tests/test_delegate.py
    # test_delegate.py starts real processes (a fake agy) and takes about a minute and a half
    # on Windows: .venv/Scripts/python
    ```

@@ -314,6 +314,12 @@ def _lock_live(root: Path, info: dict) -> bool:
     """Does the lock still belong to a running job? Its runner decides once it has one; until then, the starter."""
     job = str(info.get("job", ""))
     d = root / job if JOB_ID.fullmatch(job) else None
+    if d is None:  # the models tool's short query: stale after ten minutes even if its server lives on
+        try:
+            if time.time() - float(info.get("t") or 0) > 600:
+                return False
+        except (TypeError, ValueError):
+            return False
     if d is not None:
         if (d / "result.json").exists() or (d / "cancelled.json").exists():
             return False
@@ -331,10 +337,13 @@ def acquire_lock(root: Path, job: str) -> None:
     with _guard(root):
         info = read_json(path)  # unreadable means garbage: lock writes are atomic, so never half written
         if info is not None and _lock_live(root, info):
+            if not JOB_ID.fullmatch(str(info.get("job", ""))):
+                raise ToolError("busy: the models tool is asking agy what it offers; try again in a minute. "
+                                "Only one agy runs at a time")
             raise ToolError(f"busy: job {info.get('job')} is running (delegate_status / delegate_cancel). "
                             "Only one agy runs at a time")
         me = ident(os.getpid())
-        write_json(path, {"job": job, "pid": me["pid"], "started": me["started"], "at": now()})
+        write_json(path, {"job": job, "pid": me["pid"], "started": me["started"], "at": now(), "t": time.time()})
 
 
 def release_lock(root: Path, job: str) -> None:
@@ -408,6 +417,8 @@ def _prepare_worktree(wt: Path) -> list[str]:
     return warnings
 
 
+KINDS = ("change", "review")
+
 FOOTER = """
 
 ---
@@ -418,6 +429,16 @@ The sanguity-workflow skill and MCP tools are set up in this worktree's .agents 
 Commit all your work on this branch; leave nothing uncommitted. Don't push, open pull requests, or start other agents.
 End your reply with the REPORT block exactly as the brief specifies, in plain text, with nothing after it; HEAD is the
 branch's last commit. The lead checks it against git.
+"""
+
+REVIEW_FOOTER = """
+
+---
+DELEGATION (a review, added by the lead's delegate_start)
+WORKTREE: {wt}   at the commit under review ({base}), on branch {branch}
+You work alone; nobody can answer questions. Read the code and run tests or the app freely, but change nothing: make
+no commits, and leave `git status` clean (restore anything you touch). Don't push, open pull requests, or start other
+agents. End your reply with the OUTPUT the brief asks for, in plain text, with nothing after it.
 """
 
 
@@ -439,20 +460,33 @@ def _launch_runner(d: Path) -> dict:
 
 
 def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, model: str | None = None,
-                   effort: str | None = None, timeout_minutes: float = 60) -> dict[str, Any]:
-    """Start agy (Antigravity CLI, Gemini) on a lean brief in a new git worktree on a new branch from base, and return
-    at once; poll delegate_status for the result. The worktree gets the sanguity-workflow skills and MCP tools. agy
-    runs headless with --dangerously-skip-permissions, so it acts without asking. One job at a time per machine:
-    refuses while another runs. branch must be a new short branch name that no tag or other ref uses. effort is low,
-    medium, high, xhigh or max; model an agy model id. The job is killed after timeout_minutes."""
+                   effort: str | None = None, timeout_minutes: float = 60, kind: str = "change",
+                   read_paths: list[str] | None = None) -> dict[str, Any]:
+    """Start agy (Antigravity CLI) on a brief in a new git worktree on a new branch from base, and return at once;
+    poll delegate_status for the result. kind "change" (a lean brief: agy commits its work and ends with a REPORT) or
+    "review" (a review-round prompt: base is the commit under review, agy changes nothing and ends with its findings;
+    use it for the second-opinion role). The worktree gets the sanguity-workflow skills and MCP tools. agy runs
+    headless with --dangerously-skip-permissions, so it acts without asking. One job at a time per machine: refuses
+    while another runs. branch must be a new short branch name that no tag or other ref uses. model is an agy model
+    id (the models tool picks one for a role); effort is low, medium, high, xhigh or max. read_paths are files or
+    folders outside the worktree agy may read, such as a review package (their folders are added to its workspace).
+    The job is killed after timeout_minutes."""
     if not brief.strip():
         raise ToolError("brief is empty")
+    if kind not in KINDS:
+        raise ToolError(f"kind must be one of {', '.join(KINDS)}")
     if not 0 < timeout_minutes <= 24 * 60:
         raise ToolError("timeout_minutes must be more than 0 and at most 1440")
     if effort is not None and effort not in EFFORTS:
         raise ToolError(f"effort must be one of {', '.join(EFFORTS)}")
     if model is not None and not re.fullmatch(r"[\w.:/-]+", model):
         raise ToolError(f"not a model id: {model!r}")
+    extra_dirs = []
+    for rp in read_paths or []:
+        p = Path(os.path.expanduser(rp))
+        if not p.exists():
+            raise ToolError(f"read_paths: {rp} doesn't exist")
+        extra_dirs.append(str((p if p.is_dir() else p.parent).resolve()))
     r = resolve_repo(repo)
     b = _commit(r, base)
     _check_branch(r, branch)
@@ -463,12 +497,18 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
     if _registered(r, wt):
         raise ToolError(f"git still lists a worktree at {wt} though the folder is gone; run "
                         f"`git -C {shell_path(r)} worktree prune`, or pick another branch name")
-    prompt = brief.rstrip() + FOOTER.format(wt=wt, branch=branch, base=b)
+    prompt = brief.rstrip() + (REVIEW_FOOTER if kind == "review" else FOOTER).format(wt=wt, branch=branch, base=b)
     if len(prompt) > MAX_PROMPT:
         raise ToolError(f"the brief is {len(brief)} characters; keep it under {MAX_PROMPT - 1000} (a lean brief is a page)")
-    warnings = [f"the brief has no {k} line; agy may not know {why}" for k, why in
-                (("TASK:", "what is done"), ("REPORT", "what to report, and verification will fail"))
-                if k not in brief]
+    needs = ((("TASK:", "what to look for"), ("OUTPUT", "what to return")) if kind == "review" else
+             (("TASK:", "what is done"), ("REPORT", "what to report, and verification will fail")))
+    warnings = [f"the brief has no {k} line; agy may not know {why}" for k, why in needs if k not in brief]
+    if model:
+        from .models import known_model_ids  # models imports this module
+        known = known_model_ids()
+        if known is not None and model not in known:
+            warnings.append(f"{model} wasn't in `agy models` at the last check (the models tool); agy exits at once "
+                            "on a model it doesn't know")
     timeout = int(timeout_minutes * 60)
     argv = agy + ["-p", prompt, "--output-format", "json", "--dangerously-skip-permissions",
                   "--print-timeout", f"{timeout}s"]
@@ -476,6 +516,8 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         argv += ["--model", model]
     if effort:
         argv += ["--effort", effort]
+    for x in dict.fromkeys(extra_dirs):
+        argv += ["--add-dir", x]
 
     root = jobs_dir()
     job = f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
@@ -490,8 +532,9 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         warnings += _prepare_worktree(wt)
         (d / "prompt.md").write_text(prompt, encoding="utf-8", newline="\n")
         write_json(d / "job.json", {
-            "job": job, "repo": str(r), "base": b, "branch": branch, "worktree": str(wt), "model": model,
-            "effort": effort, "timeout_seconds": timeout, "started_at": now(), "started": time.time(),
+            "job": job, "kind": kind, "repo": str(r), "base": b, "branch": branch, "worktree": str(wt), "model": model,
+            "effort": effort, "read_paths": extra_dirs, "timeout_seconds": timeout, "started_at": now(),
+            "started": time.time(),
             "brief": brief, "argv": argv, "server_pid": os.getpid()})
         runner = _launch_runner(d)
     except BaseException as e:
@@ -505,7 +548,7 @@ def delegate_start(brief: str, base: str, branch: str, repo: str | None = None, 
         if isinstance(e, ToolError):
             raise
         raise ToolError(f"couldn't start the job: {type(e).__name__}: {e}") from e
-    return {"job": job, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
+    return {"job": job, "kind": kind, "branch": branch, "worktree": str(wt), "base": b, "pid": runner["pid"], "dir": str(d),
             "timeout_minutes": timeout_minutes, "warnings": warnings,
             "next": f"poll delegate_status(job={job!r}) every few minutes; delegate_cancel stops it"}
 
@@ -575,8 +618,41 @@ def _remove_cmd(meta: dict, force: bool = True) -> str:
             f"git -C {r} branch {'-D' if force else '-d'} {b}")
 
 
+def _verify_review(meta: dict, response: str, wt: Path, uncommitted: list[str] | None) -> dict:
+    """A review job changes nothing: its branch is still at base, the worktree is still on that branch and clean, and
+    there is a reply."""
+    repo, base, branch = Path(meta["repo"]), meta["base"], meta["branch"]
+    problems = []
+    tip = _run_git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}").stdout.strip()
+    if not tip:
+        problems.append(f"branch {branch} is gone")
+    elif tip != base:
+        ahead = len(_git_lines(repo, "rev-list", f"{base}..{tip}"))
+        behind = len(_git_lines(repo, "rev-list", f"{tip}..{base}"))
+        problems.append(f"the review job moved {branch} off the commit under review ({ahead} commit(s) ahead, "
+                        f"{behind} behind)")
+    if wt.is_dir():
+        head_ref = _run_git(wt, "symbolic-ref", "-q", "HEAD").stdout.strip()
+        head = _run_git(wt, "rev-parse", "HEAD").stdout.strip()
+        if head_ref != f"refs/heads/{branch}":
+            problems.append(f"the worktree is on {head_ref or 'a detached HEAD'}, not {branch}: the job switched "
+                            "branches, and what it did there isn't shown")
+        elif head != base and tip == base:
+            problems.append(f"the worktree is at {head[:12]}, not the commit under review")
+    if uncommitted is None:
+        problems.append("the worktree is gone, so whether the job left it as it was is unknown")
+    elif uncommitted:
+        problems.append(f"{len(uncommitted)} file(s) changed in the worktree; a review leaves it as it was")
+    if not response.strip():
+        problems.append("the reply is empty")
+    return {"ok": not problems, "problems": problems}
+
+
 def _verify(meta: dict, response: str, wt: Path, uncommitted: list[str] | None) -> dict:
-    """verify_report on the REPORT block, plus: the reported HEAD is the branch tip, and nothing is left uncommitted."""
+    """verify_report on the REPORT block, plus: the reported HEAD is the branch tip, and nothing is left uncommitted.
+    A review job is checked for having changed nothing instead."""
+    if meta.get("kind") == "review":
+        return _verify_review(meta, response, wt, uncommitted)
     repo, base, branch = Path(meta["repo"]), meta["base"], meta["branch"]
     report = report_part(response)
     try:
@@ -604,7 +680,10 @@ def delegate_status(job: str | None = None) -> dict[str, Any]:
     timed_out, cancelled) and elapsed time; once it ends, agy's status, duration and usage, its final reply (the
     report), the branch's commits and diff stat, files left uncommitted in the worktree, and `verification`:
     verify_report on the reply's REPORT block, plus whether the reported HEAD is the branch tip and the worktree is
-    clean. Then review the diff, and merge the branch or remove it; `remove` is the command that drops it."""
+    clean. Then review the diff, and merge the branch or remove it; `remove` is the command that drops it. For a
+    review job (kind "review"), verification instead checks that it changed nothing: the branch is still at base, the
+    worktree on that branch and clean, the reply not empty. Sort its findings with the round's, then remove it;
+    never merge it."""
     if job is None:
         root = jobs_dir()
         dirs = sorted((p for p in root.iterdir() if JOB_ID.fullmatch(p.name) and (p / "job.json").is_file()),
@@ -624,7 +703,8 @@ def delegate_status(job: str | None = None) -> dict[str, Any]:
     ref = f"refs/heads/{branch}"  # never the bare name, which a tag of the same name would shadow
     cancelled = read_json(d / "cancelled.json")
     end = (cancelled or {}).get("at") or (res or {}).get("finished_at")
-    out: dict[str, Any] = {"job": job, "state": state, "branch": branch, "worktree": str(wt), "base": base,
+    out: dict[str, Any] = {"job": job, "kind": meta.get("kind", "change"), "state": state, "branch": branch,
+                           "worktree": str(wt), "base": base,
                            "repo": str(repo), "model": meta.get("model"), "effort": meta.get("effort"),
                            "started_at": meta.get("started_at"), "elapsed_seconds": _elapsed(meta, end), "dir": str(d)}
     commits = _git_lines(repo, "log", "--oneline", f"{base}..{ref}")
@@ -664,7 +744,10 @@ def delegate_status(job: str | None = None) -> dict[str, Any]:
     if state == "done" and isinstance(response, str):  # a failed agy's reply is its error, not a report
         out["verification"] = _verify(meta, response, wt, out["uncommitted"])
     out["remove"] = _remove_cmd(meta)
-    if state == "done":
+    if state == "done" and meta.get("kind") == "review":
+        out["next"] = ("Sort its findings with the round's others and verify them like any finding; it is one "
+                       f"reviewer's opinion, from another model family. Then remove the worktree: {out['remove']}")
+    elif state == "done":
         out["next"] = (f"Review it as any agent's work: read the diff and the verification problems, and run the review "
                        f"the change needs. Then merge it (git merge {shlex.quote(ref)}) and remove the worktree: "
                        f"{_remove_cmd(meta, force=False)}. Or drop it unmerged: {out['remove']}")

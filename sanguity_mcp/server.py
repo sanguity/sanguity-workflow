@@ -27,6 +27,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from . import delegate as d
+from . import github as gh
+from . import models as m
 from . import tools as t
 
 MAIN_PATH = "/mcp"
@@ -47,9 +49,14 @@ instead of doing the step by hand: review_package (§6 step 1, with risk lines),
 merge), select_tests (§4, which test files a diff touches), revert_proof (§4, in a temporary worktree), self_check (§3, the
 twelve-class template), verify_report (Reports: an agent's report against git), metrics_round / metrics_escaped /
 metrics_report / metrics_next (Measuring and §6 step 8). delegate_start hands a lean brief to agy (Antigravity CLI,
-Gemini) in a new worktree and branch; poll delegate_status for its report, checked against git; delegate_cancel stops it.
+Gemini) in a new worktree and branch, to make a change or to review one; poll delegate_status for its report, checked
+against git; delegate_cancel stops it. models says which model takes which job (models.json's roles): a Claude Code
+model and effort for agents and workflow stages, and an Antigravity model on offer with quota left. github_issues sets
+the issues a branch or pull request will close against its milestone, and after the merge gives the commands that
+close the rest (it reads GitHub and changes nothing).
 Every repository tool takes `repo`, the checkout or worktree to work in; without it $SANGUITY_REPO is used. Only
-delegate_start changes the repository (a new branch and worktree); otherwise only the metrics log is written."""
+delegate_start changes the repository (a new branch and worktree); otherwise only the metrics log and the models
+cache are written."""
 
 DEV_INSTRUCTIONS = MAIN_INSTRUCTIONS + """
 
@@ -80,6 +87,8 @@ def _register_workflow_tools(server: MCPServer) -> None:
     server.tool(annotations=STARTS_AGENT)(d.delegate_start)
     server.tool(annotations=READS_JOB)(d.delegate_status)
     server.tool(annotations=KILLS_JOB)(d.delegate_cancel)
+    server.tool(annotations=NETWORK)(m.models)
+    server.tool(annotations=NETWORK)(gh.github_issues)
 
 
 def build_main_server() -> MCPServer:

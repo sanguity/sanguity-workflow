@@ -46,6 +46,18 @@ if mode == "fail":
     sys.exit(3)
 if mode == "delay":
     time.sleep(float(os.environ.get("FAKE_AGY_DELAY", "4")))
+if mode in ("review", "reviewdirty", "reviewsneaky"):  # a reviewer: reads, answers, changes nothing (or, wrongly, does)
+    if mode == "reviewdirty":
+        with open("docs/scratch.md", "w") as f:
+            f.write("left behind\n")
+    if mode == "reviewsneaky":  # commits on another branch, leaving the job's branch where it was
+        gitenv = {**os.environ, "GIT_AUTHOR_NAME": "fake agy", "GIT_AUTHOR_EMAIL": "agy@example.invalid",
+                  "GIT_COMMITTER_NAME": "fake agy", "GIT_COMMITTER_EMAIL": "agy@example.invalid"}
+        subprocess.run(["git", "checkout", "-q", "-b", os.environ["FAKE_AGY_SNEAK"]], check=True, env=gitenv)
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "sneaky"], check=True, env=gitenv)
+    print(json.dumps({"status": "SUCCESS", "response": "| x.py:9 | anon | important | gates |\nFINDINGS: 1",
+                      "duration_seconds": 1.0, "num_turns": 2, "usage": {"total_tokens": 9}}))
+    sys.exit(0)
 env = {**os.environ, "GIT_AUTHOR_NAME": "fake agy", "GIT_AUTHOR_EMAIL": "agy@example.invalid",
        "GIT_COMMITTER_NAME": "fake agy", "GIT_COMMITTER_EMAIL": "agy@example.invalid"}
 
@@ -257,6 +269,89 @@ class Delegate(unittest.TestCase):
                                         cwd=self.repo).returncode, 1)
         # Once merged, the advised non-force remove works: what we added is ignored, not untracked.
         t.git(self.repo, "worktree", "remove", str(wt))
+
+    # ------------------------------------------------------------------------------------------------ reviews
+
+    REVIEW = "TASK: find defects in the change.\nOUTPUT: the findings table.\n"
+
+    def test_a_review_job_changes_nothing_and_is_checked_for_that(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        r = self.start("review/second", brief=self.REVIEW, kind="review", model="gemini-4-carbon-high")
+        self.assertEqual(r["kind"], "review")
+        self.assertEqual(r["warnings"], [])
+        s = self.wait(r["job"])
+        self.assertEqual(s["state"], "done", s)
+        self.assertEqual(s["kind"], "review")
+        self.assertEqual(s["commits"], [])
+        self.assertTrue(s["verification"]["ok"], s["verification"])
+        self.assertIn("FINDINGS: 1", s["response"])
+        self.assertIn("Sort its findings", s["next"])
+        self.assertNotIn("git merge", s["next"])
+        prompt = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        prompt = prompt[prompt.index("-p") + 1]
+        self.assertIn("a review, added by the lead's delegate_start", prompt)
+        self.assertIn("change nothing", prompt)
+        self.assertNotIn("Commit all your work", prompt)
+
+    def test_a_review_job_that_changes_files_fails_verification(self):
+        os.environ["FAKE_AGY_MODE"] = "reviewdirty"
+        r = self.start("review/dirty", brief=self.REVIEW, kind="review")
+        s = self.wait(r["job"])
+        self.assertFalse(s["verification"]["ok"])
+        self.assertTrue(any("changed in the worktree" in p for p in s["verification"]["problems"]), s["verification"])
+
+        os.environ["FAKE_AGY_MODE"] = "ok"  # commits, as a change job would
+        r = self.start("review/commits", brief=self.REVIEW, kind="review")
+        s = self.wait(r["job"])
+        self.assertTrue(any("moved review/commits off the commit under review (1 commit(s) ahead, 0 behind)" in p
+                            for p in s["verification"]["problems"]), s["verification"])
+
+        os.environ.update(FAKE_AGY_MODE="reviewsneaky", FAKE_AGY_SNEAK="sneaky-review")
+        r = self.start("review/sneaky", brief=self.REVIEW, kind="review")
+        s = self.wait(r["job"])
+
+        def drop_sneaky():
+            subprocess.run(["git", "worktree", "remove", "--force", r["worktree"]], cwd=self.repo, capture_output=True)
+            subprocess.run(["git", "branch", "-D", "sneaky-review"], cwd=self.repo, capture_output=True)
+        self.addCleanup(drop_sneaky)
+        self.assertFalse(s["verification"]["ok"])
+        self.assertTrue(any("not review/sneaky: the job switched branches" in p
+                            for p in s["verification"]["problems"]), s["verification"])
+        self.assertTrue(any("worktree is gone" in p for p in
+                            d._verify_review({**json.loads((Path(s["dir"]) / "job.json").read_text(encoding="utf-8"))},
+                                             "x", self.tmp / "nowhere", None)["problems"]))
+
+    def test_read_paths_are_added_to_agys_workspace(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        pkg = self.tmp / "pkg" / "review.md"
+        pkg.parent.mkdir()
+        pkg.write_text("the package\n", encoding="utf-8")
+        r = self.start("review/pkg", brief=self.REVIEW, kind="review", read_paths=[str(pkg)])
+        self.wait(r["job"])
+        argv = json.loads(self.argv_file.read_text(encoding="utf-8"))["argv"]
+        self.assertEqual(argv[argv.index("--add-dir") + 1], str(pkg.parent.resolve()))
+        with self.assertRaises(t.ToolError):
+            self.start("review/nopkg", brief=self.REVIEW, kind="review", read_paths=[str(self.tmp / "missing.md")])
+
+    def test_a_review_brief_without_its_lines_and_a_bad_kind(self):
+        os.environ["FAKE_AGY_MODE"] = "review"
+        r = self.start("review/bare", brief="look at it", kind="review")
+        self.assertEqual(len(r["warnings"]), 2)
+        self.assertIn("no OUTPUT line", r["warnings"][1])
+        self.wait(r["job"])
+        with self.assertRaises(t.ToolError):
+            self.start("review/bad", kind="audit")
+
+    def test_a_model_the_last_check_didnt_list_is_warned_about(self):
+        d.jobs_dir().mkdir(parents=True, exist_ok=True)
+        d.write_json(d.jobs_dir() / "models-cache.json", {"available": True, "models": [{"id": "gemini-4-neon-high"}],
+                                                          "usage": [], "checked": time.time()})
+        r = self.start("delegate/known", model="gemini-4-neon-high")
+        self.assertEqual(r["warnings"], [])
+        self.wait(r["job"])
+        r = self.start("delegate/unknown", model="gemini-9-imaginary")
+        self.assertTrue(any("wasn't in `agy models`" in w for w in r["warnings"]), r["warnings"])
+        self.wait(r["job"])
 
     # ---------------------------------------------------------------------------------------------- the lock
 

@@ -33,10 +33,27 @@ you could do in three tool calls.
 branch, then combine. Run reviewers and verifiers as a fresh session or agent if you can; if not, as a separate
 pass that rereads only the review package and the brief, not your own notes or verdict.
 
-**Handing a brief to Antigravity (Gemini):** where the MCP server has `delegate_start` and agy is signed in, a
-brief can go to Antigravity instead of a subagent: `delegate_start(brief, base, branch)`, then
-`delegate_status(job)` every few minutes. One job at a time. Its `verification` checks the report, not the work:
-review the diff as you would any agent's before combining.
+**Handing a brief to Antigravity:** where the MCP server has `delegate_start` and agy is signed in, a brief can go
+to the Antigravity CLI instead of a subagent, on the model the `models` tool names for the role (see
+[Models](#models)): `delegate_start(brief, base, branch, model=...)`, then `delegate_status(job)` every few
+minutes. A lean brief makes a change (`kind="change"`, the default); a [review-round.md](review-round.md) prompt
+with `kind="review"` and `base` at the commit under review gets a review that changes nothing. One job at a time,
+so never as part of a parallel fan-out. Its `verification` checks the report, not the work: review the diff, or
+verify the findings, as you would any agent's.
+
+**Ultracode** (Claude Code's Workflow tool): with it off, run a workflow script only when the owner asks. With it
+on, script only a Batch or a closing check; questions, lookups, Small tasks and a Feature's build stay with you, and
+a Feature's review gets plain agents. Tokens may be free, but the owner's time isn't:
+- Before each launch, say how many agents and how long. Keep a launch to about 15 agents. If a stage runs past the
+  time you gave, stop it and finish here.
+- End the script wherever your judgment is needed: combining, sorting findings, settling CANNOT VERIFY,
+  `metrics round`. So a Batch's agents are one launch, its closing check another, fix and re-review a third.
+- Closing check: one finder per area plus one for grouping and navigation; in a deep-pass area, a second finder
+  split by actor. Verifiers take findings in batches of about 8; a second verifier only for blocking or important
+  gating findings. Round 2 and later check only what the fixes touched.
+- Set each stage's model and effort from the `models` tool. No judge panels or extra critics: the gating rule and
+  the reviewers' COVERED / NOT COVERED lists do that job. Antigravity stays outside the script. A script's cache
+  isn't the ledger.
 
 **Skills in a worktree:** outside Claude Code (which loads this skill from the plugin), the installed copy in
 `.agents/skills` is untracked, so a new worktree lacks it. Read it in the main checkout (the folder above
@@ -124,6 +141,20 @@ code; when it's unclear, log at each component boundary rather than guessing.
 - When the task is done, run the post-mortem skill before your final message (`sanguity-workflow:post-mortem` in
   Claude Code, `sanguity-post-mortem` where it is installed in `.agents/skills`).
 
+### Issues and milestones
+
+Changes on GitHub are seen by everyone watching the repository. Beyond what this skill tells you to file or post
+(backlog issues in §6 step 5, the hand-off comment), make them when the owner asked, or ask first.
+- A new issue gets *Problem / Proposal / Done when*, a label from `gh label list`, and the milestone of the feature
+  group or batch it belongs to. Findings that don't gate go to *Redesign backlog* (§6 step 5).
+- Only a closing keyword closes an issue: `(#N)` in a subject doesn't. Each commit body says `Closes #N`, and the
+  pull request body lists every issue it does, one `Closes #N` each. Put the pull request on the milestone.
+- Before opening the pull request, run `github_issues(branch=...)`, and `github_issues(pr=N)` before asking for the
+  merge. Each issue the work did must be in `will_close`. One in `will_not_close` is added to the body, or stays open
+  on purpose and the body says why. Move each `not_on_milestone` issue, or say why it stays where it is.
+- After the merge, run `github_issues(pr=N)` again. Close each `still_open` issue the work really did, with the
+  commands it gives, and close the milestone once nothing on it is open.
+
 ## 6. Review rounds that converge
 
 1. **Package:** `sh <this skill's folder>/scripts/review-package BASE HEAD [OUT]` writes the commits, files and
@@ -135,7 +166,8 @@ code; when it's unclear, log at each component boundary rather than guessing.
 3. **Every finding names its actor:** anonymous, share-link holder, phone-secret holder, viewer, member, admin, or
    the author of an imported file. A finding where that actor already has the power the exploit grants is dropped.
 4. **Verify before relaying:** a fresh agent per batch of about 8 findings runs the verifier prompt in
-   [review-round.md](review-round.md), on the finders' model (without subagents: a separate pass, as in §1).
+   [review-round.md](review-round.md), on the `closing-verifier` model (see [Models](#models); without
+   subagents: a separate pass, as in §1).
    Only confirmed and unresolved findings reach you, and you still check each one you relay.
 5. **Sort:** gating means a regression in a path the round changed, data safety, privacy, security, or an
    accessibility blocker. Everything else gets one issue each in *Redesign backlog* (#20), labelled `polish`,
@@ -153,9 +185,21 @@ code; when it's unclear, log at each component boundary rather than guessing.
 
 ### Models
 
-Use the strongest model you have for closing checks, their verifiers, and re-reviews of security
-fixes, and a cheaper one for fixes, rebases, CI and merges. In Claude Code: Fable for the checks (`model: 'fable'`),
-Opus for the rest; when a Fable check's results are in, tell the owner it's time to switch back.
+Each job has a role, and [models.json](models.json) says which model takes it. Ask the `models` tool
+(`models(role="closing-check")`) before giving work out: it returns the Claude Code model and effort for the agent or
+workflow stage, and the Antigravity model to pass to `delegate_start` when the role uses one, from what agy offers
+now and with quota left. Without the tool, read models.json as its `about` says.
+- **Fable** only for closing-check reviewers, security re-reviews and design judging: it is the strongest model,
+  costs twice Opus, and on some plans takes usage credits. Opus for you, implementation, PR reviews and verifiers;
+  Sonnet for fixes, rebases and CI; Haiku for wide searches. Nothing that must run a check goes below medium.
+- Set the model on the agent or the workflow stage (`model: 'fable'`, `effort: 'high'`), not by switching your
+  session. If the owner switched the session to Fable for a check, tell them when it's done so they can switch back.
+- **A second opinion:** beside each PR review or closing-check round, hand the same prompt to Antigravity as a
+  review job on the `second-opinion` model, with the package in `read_paths` so agy can open it. Another model
+  family misses different things. Verify its findings like any others.
+- Claude models through Antigravity use Google's quota, not the owner's Anthropic plan. When the owner says Claude
+  usage is short, a self-contained `implement` or `fix` brief can go there.
+- The owner can leave a model out with `SANGUITY_CLAUDE_MODELS` (e.g. `opus,sonnet,haiku` where Fable costs credits).
 
 ## Reports
 
@@ -185,5 +229,6 @@ nobody can show helps costs tokens on every load.
 ## Handing off
 
 When a session ends mid-work, leave a short note where the next session will find it: the status comment on the
-tracking issue, or the ledger. Include the state, links to the issues, branches and SHAs (link, don't copy), the
+tracking issue, or the ledger. Without either, write it to `~/sanguity-handoff/<branch>.md`, outside the
+repository, and say where in your last message. Include the state, links to the issues, branches and SHAs (link, don't copy), the
 open Rulings, the next step and the skills to load. Never include secrets.

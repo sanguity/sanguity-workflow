@@ -113,7 +113,10 @@ def scan_transcript(path):
 
 def agents():
     out = []
-    for p in glob.glob(os.path.join(PROJECTS, "*", "subagents", "agent-*.jsonl")):
+    # Agent-tool subagents, and Workflow script agents one folder further down.
+    paths = (glob.glob(os.path.join(PROJECTS, "*", "subagents", "agent-*.jsonl"))
+             + glob.glob(os.path.join(PROJECTS, "*", "subagents", "workflows", "*", "agent-*.jsonl")))
+    for p in paths:
         a = scan_transcript(p)
         if not a["start"] or not a["calls"]:
             continue

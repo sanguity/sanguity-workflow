@@ -23,7 +23,7 @@ from sanguity_mcp.server import DEV_PATH, MAIN_PATH, build_app, build_dev_server
 DEV_ONLY = {"fixture_repo", "run_script", "plugin_check", "metrics_log", "audit_status", "server_info"}
 WORKFLOW = {"review_package", "check_weakened", "select_tests", "revert_proof", "self_check", "verify_report",
             "metrics_round", "metrics_escaped", "metrics_report", "metrics_next",
-            "delegate_start", "delegate_status", "delegate_cancel"}
+            "delegate_start", "delegate_status", "delegate_cancel", "models", "github_issues"}
 
 GOOD_REPORT = """STATUS: done
 HEAD: {head}   COMMITS: Collapse inner spaces when normalising names
