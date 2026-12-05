@@ -608,8 +608,8 @@ def manifests() -> dict[str, Any]:
 
 
 def plugin_check() -> dict[str, Any]:
-    """Check this plugin's own files before a commit: the two manifests agree on name and version, SKILL.md has its
-    frontmatter, every relative link in the skill's markdown resolves, the shell scripts parse (`sh -n`), the Python
+    """Check this plugin's own files before a commit: the two manifests agree on name and version, every skill and agent
+    file has its frontmatter (name, description) and each agent a body, every relative link in the markdown resolves, the shell scripts parse (`sh -n`), the Python
     compiles, and .mcp.json parses. Does what the README's "Changing it" asks before `claude plugin validate`."""
     problems: list[str] = []
     try:
@@ -623,16 +623,25 @@ def plugin_check() -> dict[str, Any]:
         problems.append("marketplace.json lists no plugin with plugin.json's name")
     elif entry.get("version") != plugin.get("version"):
         problems.append(f"versions differ: plugin.json {plugin.get('version')}, marketplace.json {entry.get('version')}")
-    skill = PLUGIN_ROOT / "skills" / "workflow" / "SKILL.md"
-    text = skill.read_text(encoding="utf-8") if skill.exists() else ""
-    fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    if not fm:
-        problems.append("SKILL.md has no frontmatter")
-    else:
+    skills = sorted((PLUGIN_ROOT / "skills").glob("*/SKILL.md"))
+    agents = sorted((PLUGIN_ROOT / "agents").glob("*.md")) if (PLUGIN_ROOT / "agents").is_dir() else []
+    if not skills:
+        problems.append("no skills/*/SKILL.md")
+    for md in skills + agents:
+        rel = md.relative_to(PLUGIN_ROOT).as_posix()
+        fm = re.match(r"^---\n(.*?)\n---\n(.*)$", md.read_text(encoding="utf-8"), re.S)
+        if not fm:
+            problems.append(f"{rel} has no frontmatter")
+            continue
         for key in ("name", "description"):
             if not re.search(rf"^{key}:\s*\S", fm.group(1), re.M):
-                problems.append(f"SKILL.md frontmatter lacks {key}")
-    for md in sorted((PLUGIN_ROOT / "skills").rglob("*.md")) + [PLUGIN_ROOT / "README.md"]:
+                problems.append(f"{rel} frontmatter lacks {key}")
+        name = re.search(r"^name:\s*(\S+)", fm.group(1), re.M)
+        if md in agents and name and name.group(1) != md.stem:
+            problems.append(f"{rel}: name {name.group(1)!r} doesn't match the file name")
+        if md in agents and not fm.group(2).strip():
+            problems.append(f"{rel} has no body (the agent's instructions)")
+    for md in sorted((PLUGIN_ROOT / "skills").rglob("*.md")) + agents + [PLUGIN_ROOT / "README.md"]:
         if not md.exists():
             continue
         for link in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", md.read_text(encoding="utf-8")):

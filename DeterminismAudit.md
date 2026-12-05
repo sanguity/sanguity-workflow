@@ -145,7 +145,9 @@ table from the live code.
 | L6 `plugin_check` on `/mcp/dev` | |
 
 H3 to H6, H9 and L7 are hooks and permission rules; they belong in Sanguity's committed `.claude/settings.json`,
-not in this server. M1 to M4 and M10 are tests in Sanguity. M7, M8, L1, L2, L4 and L5 are not done.
+not in this server. M1 to M4 and M10 are tests in Sanguity. M7, M8, L1, L2, L4 and L5 are not done. 0.5.0 added
+the plugin's first agent definitions (`agents/`, the three MCP testers), the mechanism M8 proposes, though not yet
+for the workflow's own roles.
 
 A side finding from building it: `check-weakened` passed its regular expressions to `awk -v`, which strips
 backslashes, so the broad-`except` check failed with a fatal awk error on any `server/` diff. The pattern now goes

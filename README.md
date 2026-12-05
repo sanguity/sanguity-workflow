@@ -4,8 +4,9 @@ A Claude Code plugin that teaches Claude how to work on [Sanguity](https://githu
 take an issue to a merged change with as few wasted tokens and review rounds as possible, and without shipping the
 kinds of bugs Sanguity's reviews have found before.
 
-It holds one skill, `sanguity-workflow:workflow`, plus three reference files, three scripts, and an [MCP
-server](#mcp-server) that offers the workflow's deterministic steps as tools. There's no code that runs by itself:
+It holds the skill `sanguity-workflow:workflow`, plus three reference files, three scripts, an [MCP
+server](#mcp-server) that offers the workflow's deterministic steps as tools, and a second skill with three agents
+for [testing MCP servers](#testing-an-mcp-server). There's no code that runs by itself:
 no hooks, and the server runs only when you start it. Nothing goes over the network, except a GitHub query when
 you ask the metrics report for one, and the server's own local HTTP port.
 
@@ -80,7 +81,7 @@ The token figures:
 
 | File | When Claude reads it |
 |---|---|
-| [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md) | Whenever the skill loads. This is the whole workflow. |
+| [`skills/workflow/SKILL.md`](skills/workflow/SKILL.md) | Whenever the workflow skill loads. This is the whole workflow. |
 | [`skills/workflow/lean-brief.md`](skills/workflow/lean-brief.md) | When briefing a parallel agent: a one-page template, with the report format the agent returns. |
 | [`skills/workflow/review-round.md`](skills/workflow/review-round.md) | When running a review: the reviewer prompt, the findings table and the verifier prompt. |
 | [`skills/workflow/design-review.md`](skills/workflow/design-review.md) | When a change touches pages: what "finished" looks like, defaults to reject, how to fix inconsistencies, and three people to walk each task as. |
@@ -90,6 +91,8 @@ The token figures:
 | [`sanguity_mcp/`](sanguity_mcp/server.py) | The MCP server: [`tools.py`](sanguity_mcp/tools.py) holds the tools as plain functions, [`server.py`](sanguity_mcp/server.py) serves them on two endpoints. See [MCP server](#mcp-server). |
 | [`tests/test_mcp_server.py`](tests/test_mcp_server.py) | The server's tests: the tools against fixture repositories, both endpoints over HTTP. |
 | [`.mcp.json`](.mcp.json) | Tells Claude Code where the server's `/mcp` endpoint is, so the plugin's tools reach every session and agent once the server runs. |
+| [`skills/mcp-test/SKILL.md`](skills/mcp-test/SKILL.md) | When testing an MCP server we develop: how to run the three testers in order and what to do with the verdict. |
+| [`agents/`](agents/) | The three testers: [`mcp-blackbox-tester`](agents/mcp-blackbox-tester.md), [`mcp-whitebox-tester`](agents/mcp-whitebox-tester.md), [`mcp-ux-tester`](agents/mcp-ux-tester.md). See [Testing an MCP server](#testing-an-mcp-server). |
 
 The first two are POSIX shell. All three change nothing in the repository and can be run by hand from a Sanguity
 checkout:
@@ -133,6 +136,21 @@ The server binds to 127.0.0.1 and the SDK refuses requests whose Host isn't loca
 ```sh
 .venv/bin/python -m unittest tests/test_mcp_server.py
 ```
+
+## Testing an MCP server
+
+The skill `sanguity-workflow:mcp-test` runs three agents over an MCP server we develop, in order, each handing its
+report to the next. Nothing is fixed until the third report is in.
+
+| Agent | Sees | Asks |
+|---|---|---|
+| `mcp-blackbox-tester` | The endpoints only, as a client. Never the source. | Does every tool do what its description and schema promise, for valid, boundary and hostile input, over the real transport? Are errors results rather than crashes, annotations honoured, nothing leaked under repetition? |
+| `mcp-whitebox-tester` | The black-box report, the source and the tests. | What caused each black-box finding (file:line), confirmed or rejected? What can a client not see: injection through arguments, path handling, cleanup, swallowed errors, shared state, drift between descriptions and code, test gaps? |
+| `mcp-ux-tester` | Both reports, the endpoints, and the skill the server serves. | As the agent that will use it: how many tokens does the listing and each call cost (noise)? Can an agent choose and call the right tool from the descriptions alone (ease)? Does each tool pay for itself against doing the step by hand (viability)? Ends with ship, fix first or rethink. |
+
+Each agent's report has a fixed shape so the next can parse it. The main session passes the reports along; the
+agents don't call each other. Run it from a session with the plugin installed: "use mcp-test on
+http://127.0.0.1:8765/mcp and /mcp/dev".
 
 ## Configuration
 
