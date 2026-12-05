@@ -10,3 +10,4 @@ dist/
 .gemini/
 .cursor/
 .vscode/mcp.json
+.agents/mcp_config.json

@@ -700,6 +700,21 @@ def run_validate(timeout: int = 180) -> dict[str, Any]:
             "output": _tail(r.stdout.strip(), 2500) if r.returncode else ""}
 
 
+def crlf_files(root: Path) -> list[str]:
+    """Tracked text files with CRLF in the working tree or the index. Empty outside a git checkout (an installed
+    plugin has no .git)."""
+    if not (root / ".git").exists():
+        return []
+    r = subprocess.run(["git", "-c", "core.quotepath=off", "ls-files", "--eol"], cwd=str(root), capture_output=True,
+                       text=True, encoding="utf-8", errors="replace")
+    out = []
+    for line in r.stdout.splitlines():
+        info, _, path = line.partition("\t")
+        if "i/crlf" in info.split() or "w/crlf" in info.split():
+            out.append(path)
+    return out
+
+
 def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[str, Any]:
     """Check this plugin's own files before a commit: the three versions agree, every skill and agent file has its
     frontmatter (name, description) and each agent a body, every relative link in the markdown resolves, the shell scripts
@@ -763,6 +778,11 @@ def plugin_check(validate: bool = True, require_validate: bool = False) -> dict[
             compile(py.read_text(encoding="utf-8"), str(py), "exec")
         except SyntaxError as e:
             problems.append(f"{py.name} doesn't compile: line {e.lineno}: {e.msg}")
+    crlf = crlf_files(PLUGIN_ROOT)
+    if crlf:
+        problems.append(f"Windows line endings (CRLF) in {', '.join(crlf[:10])}"
+                        + (f" and {len(crlf) - 10} more" if len(crlf) > 10 else "")
+                        + "; the repo is LF (.gitattributes). Convert them, and set `git config core.autocrlf false`")
     mcp_json = PLUGIN_ROOT / ".mcp.json"
     if mcp_json.exists():
         try:

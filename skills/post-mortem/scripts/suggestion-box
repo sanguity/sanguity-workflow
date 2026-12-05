@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The suggestion box: what got in Claude's way, kept in a SQLite database so the owner can review it after a run of
+"""The suggestion box: what got in the agent's way, kept in a SQLite database so the owner can review it after a run of
 work. Standard library only. Writes only its database.
 
 Recording (after a task, from the post-mortem skill):
   suggestion-box add --kind pain|friction|suggestion --area AREA --summary TEXT
                      [--detail TEXT] [--evidence TEXT] [--cost TEXT] [--proposal TEXT]
-                     [--fixer user|claude|plugin|unknown] [--severity 1|2|3] [--task TEXT] [--agent TEXT]
+                     [--fixer user|agent|plugin|unknown] [--severity 1|2|3] [--task TEXT] [--agent TEXT]
   suggestion-box seen ID --task TEXT [--note TEXT]     the same thing happened again: one more sighting, no new entry
   suggestion-box none --task TEXT                      a task finished with nothing to report (counts toward the rate)
   suggestion-box search TEXT [--all]                   look for an existing entry before adding one
@@ -19,7 +19,8 @@ Reviewing (when the owner checks the box):
   suggestion-box export [--format md|json] [--status open|all]
 
 The database is $SANGUITY_SUGGESTIONS_DB, or ~/.claude/sanguity-suggestions.db. The project defaults to the name of
-the git repository the command runs in.
+the git repository the command runs in. Fixer 'agent' was 'claude' before schema 2; 'claude' is still accepted and
+stored as 'agent'.
 """
 import argparse
 import datetime as dt
@@ -31,10 +32,11 @@ import sys
 
 DB = os.path.expanduser(os.environ.get("SANGUITY_SUGGESTIONS_DB", "~/.claude/sanguity-suggestions.db"))
 KINDS = ("pain", "friction", "suggestion")
-FIXERS = ("user", "claude", "plugin", "unknown")
+FIXERS = ("user", "agent", "plugin", "unknown")
+FIXER_ALIASES = {"claude": "agent"}  # the name before schema 2
 STATUSES = ("fixed", "accepted", "wontfix", "duplicate")
-SCHEMA_VERSION = 1
-SCHEMA = """
+SCHEMA_VERSION = 2
+ENTRIES = """
 CREATE TABLE IF NOT EXISTS entries (
   id INTEGER PRIMARY KEY,
   created TEXT NOT NULL,
@@ -48,13 +50,15 @@ CREATE TABLE IF NOT EXISTS entries (
   evidence TEXT NOT NULL DEFAULT '',
   cost TEXT NOT NULL DEFAULT '',
   proposal TEXT NOT NULL DEFAULT '',
-  fixer TEXT NOT NULL DEFAULT 'unknown' CHECK (fixer IN ('user', 'claude', 'plugin', 'unknown')),
+  fixer TEXT NOT NULL DEFAULT 'unknown' CHECK (fixer IN ('user', 'agent', 'plugin', 'unknown')),
   severity INTEGER NOT NULL DEFAULT 2 CHECK (severity BETWEEN 1 AND 3),
   status TEXT NOT NULL DEFAULT 'open',
   resolution TEXT NOT NULL DEFAULT '',
   resolved TEXT,
   duplicate_of INTEGER REFERENCES entries(id)
 );
+"""
+SCHEMA = ENTRIES + """
 CREATE TABLE IF NOT EXISTS sightings (
   id INTEGER PRIMARY KEY,
   entry_id INTEGER NOT NULL REFERENCES entries(id),
@@ -84,15 +88,68 @@ def now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+def fk_violations(db):
+    """(table, rowid, parent table) of each row whose foreign key points at nothing."""
+    return {tuple(r)[:3] for r in db.execute("PRAGMA foreign_key_check").fetchall()}
+
+
+def migrate_1_to_2(db):
+    """Fixer 'claude' becomes 'agent'. SQLite can't alter a CHECK, so entries is rebuilt under a new name, the rows
+    copied with their ids, the old table dropped and the new one renamed, all in one transaction. Foreign keys are
+    off (the caller's job: the pragma is ignored inside a transaction), so sightings and duplicate_of still point at
+    the same ids afterwards. A foreign key that was already broken before is left as it was; one the rebuild broke
+    rolls it all back."""
+    db.isolation_level = None  # explicit BEGIN/COMMIT below
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchone()[0] != 1:  # another process got here first
+            db.execute("ROLLBACK")
+            return
+        before = fk_violations(db)
+        extras = [r[0] for r in db.execute("SELECT sql FROM sqlite_master WHERE tbl_name = 'entries' "
+                                           "AND type IN ('index', 'trigger') AND sql IS NOT NULL")]
+        db.execute(ENTRIES.replace("CREATE TABLE IF NOT EXISTS entries (", "CREATE TABLE entries_new (", 1))
+        cols = [r[1] for r in db.execute("PRAGMA table_info(entries)")]
+        picks = ["CASE fixer WHEN 'claude' THEN 'agent' ELSE fixer END" if c == "fixer" else c for c in cols]
+        db.execute(f"INSERT INTO entries_new ({', '.join(cols)}) SELECT {', '.join(picks)} FROM entries")
+        db.execute("DROP TABLE entries")
+        db.execute("ALTER TABLE entries_new RENAME TO entries")
+        for sql in extras:
+            db.execute(sql)
+        broken = fk_violations(db) - before
+        if broken:
+            raise sqlite3.IntegrityError(f"foreign keys broken by the migration: {sorted(broken)}")
+        db.execute("PRAGMA user_version = 2")
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.isolation_level = ""
+
+
+MIGRATIONS = {1: migrate_1_to_2}  # from version n to n + 1
+
+
 def connect():
     os.makedirs(os.path.dirname(DB) or ".", exist_ok=True)
     db = sqlite3.connect(DB)
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA foreign_keys = ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
-        die(f"{DB} was written by a newer suggestion-box (schema {version}); update the plugin")
-    db.executescript(SCHEMA)
+        die(f"{DB} was written by a newer suggestion-box (schema {version}). Every installed copy shares this "
+            "database: update the sanguity-workflow plugin, or run `python bootstrap.py skills` again for a copy in "
+            ".agents/skills")
+    db.execute("PRAGMA foreign_keys = OFF")  # off while a migration rebuilds a table
+    while 0 < version < SCHEMA_VERSION:
+        try:
+            MIGRATIONS[version](db)
+        except sqlite3.Error as e:
+            die(f"couldn't migrate {DB} from schema {version} to {version + 1}, so it was left unchanged: {e}")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+    db.execute("PRAGMA foreign_keys = ON")
+    db.executescript(SCHEMA)  # a new database is created at the current version
     db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return db
 
@@ -335,6 +392,9 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n\n", 1)[1])
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    def fixer(s):
+        return FIXER_ALIASES.get(s, s)
+
     def pos_int(s):
         try:
             v = int(s)
@@ -353,7 +413,9 @@ def main():
     p.add_argument("--evidence", default="", help="a command, file:line, error text or commit")
     p.add_argument("--cost", default="", help="what it cost: tokens, minutes, retries, a wrong turn")
     p.add_argument("--proposal", default="", help="the change that would remove it")
-    p.add_argument("--fixer", default="unknown", choices=FIXERS, help="who can make the change")
+    p.add_argument("--fixer", default="unknown", type=fixer, choices=FIXERS,
+                   help="who can make the change: user (the owner), agent (the agent that reports it, later), plugin, "
+                        "unknown; 'claude' is taken as agent")
     p.add_argument("--severity", type=int, default=2, choices=(1, 2, 3), help="1 minor, 2 costly, 3 blocking")
     p.add_argument("--task", default="")
     p.add_argument("--agent", default="", help="model or agent name")
@@ -378,7 +440,7 @@ def main():
             p.add_argument("--status", choices=("open", "resolved", "all"), default="open")
             p.add_argument("--kind", choices=KINDS)
             p.add_argument("--area")
-            p.add_argument("--fixer", choices=FIXERS)
+            p.add_argument("--fixer", type=fixer, choices=FIXERS)
             p.add_argument("--limit", type=pos_int)
     p = sub.add_parser("show")
     p.add_argument("id", type=pos_int)

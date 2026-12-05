@@ -5,8 +5,13 @@ description: How to do any piece of Sanguity work (sanguity/sanguity) from issue
 
 # Sanguity workflow
 
-One path from issue to merge. Where this skill and a memory disagree, the memory is newer: follow it, and fix
-this skill (sanguity/sanguity-workflow). Sources are in the README.
+One path from issue to merge. Where this skill and your saved notes or memory (if your agent keeps them)
+disagree, the notes are newer: follow them, and fix this skill in the sanguity-workflow repository
+(`skills/workflow/SKILL.md`), never in an installed copy under `.agents/skills`, which `bootstrap.py` overwrites.
+Sources are in the sanguity-workflow README.
+
+Any capable coding agent can follow this. Where it says "agent", it means a subagent or a separate session you
+start; where Claude Code does something its own way, that is given as an example.
 
 When the `sanguity-workflow` MCP server is connected, its tools do the steps below that need no judgment: use
 `review_package`, `check_weakened`, `select_tests`, `revert_proof`, `self_check`, `verify_report` and the
@@ -18,16 +23,26 @@ When the `sanguity-workflow` MCP server is connected, its tools do the steps bel
 |---|---|---|
 | **Small** | a wording fix, one bug in one file | Do it yourself: no agents, no plan. §3–§5. |
 | **Feature** | one issue, several files | Read the issue's *Done when*. Slice it (schema → server → UI → docs); test and commit each slice before the next. |
-| **Batch** | 3+ independent issues | Parallel agents with [lean-brief.md](lean-brief.md), each in its own worktree. Combine into one branch, then one closing check and one browser check. |
-| **Review / closing check** | a milestone, the release bar | §6. One agent per area plus one for grouping and navigation; Fable model. |
+| **Batch** | 3+ independent issues | Parallel agents with [lean-brief.md](lean-brief.md), each in its own git worktree. Combine into one branch, then one closing check and one browser check. |
+| **Review / closing check** | a milestone, the release bar | §6. One agent per area plus one for grouping and navigation; the strongest model (see [Models](#models)). |
 
 Delegate only really parallel work, or a wide search where you need the answer and not the files. Never a lookup
 you could do in three tool calls.
 
-**The lead's ledger** (Batch and Review): keep `ledger.md` in the session's scratchpad, never in the repo. Add one
-line per task as it changes (issue, branch, head SHA, status), and record every decision you make for the owner as
-`Ruling: <what> — <why> — <cost if wrong>`. After a context compaction, trust the ledger and `git log`, not your
-recollection, and never re-dispatch a task the ledger lists as done. The final report lists every Ruling.
+**Without subagents:** do a batch's tasks one after another, each from the lean brief in its own worktree and
+branch, then combine. Run reviewers and verifiers as a fresh session or agent if you can; if not, as a separate
+pass that rereads only the review package and the brief, not your own notes or verdict.
+
+**Skills in a worktree:** outside Claude Code (which loads this skill from the plugin), the installed copy in
+`.agents/skills` is untracked, so a new worktree lacks it. Read it in the main checkout (the folder above
+`git rev-parse --git-common-dir`), or run `python bootstrap.py skills --repo <worktree>` from the sanguity-workflow
+repository.
+
+**The lead's ledger** (Batch and Review): keep `ledger.md` in a temp folder outside the repo (your session's
+scratchpad, where your agent has one; call that folder `$SCRATCH`), never in the repo. Add one line per task as
+it changes (issue, branch, head SHA, status), and record every decision you make for the owner as
+`Ruling: <what> — <why> — <cost if wrong>`. When your context is summarised or reset, trust the ledger and
+`git log`, not your recollection, and never re-dispatch a task the ledger lists as done. The final report lists every Ruling.
 
 New issues use **Problem / Proposal / Done when**. *Done when* is what review checks against.
 
@@ -84,7 +99,8 @@ code; when it's unclear, log at each component boundary rather than guessing.
   `python tests/test_x.py > "$SCRATCH/x.log" 2>&1; echo exit=$?`.
 - **Revert proof** for every fix and new guard: revert just the fix and watch its test fail. Then restore it, watch
   it pass, and confirm `git status` shows only your intended files. A test that passes with the fix reverted is a
-  finding.
+  finding. `revert_proof` does this from git. A revert by hand (sed, a script) can fail without an error: before
+  running the test, check that `git diff` shows the fix gone, or a passing test proves nothing.
 - UI: `python tests/browser_check.py --part records|views|pages` for the affected part. Agents run only their own
   new checks. The lead runs the three parts once per combined branch, as three background jobs. Screenshots only
   where layout changed, at 412 and 1400 px.
@@ -100,7 +116,8 @@ code; when it's unclear, log at each component boundary rather than guessing.
 - Redeploying dev (`$SANGUITY_DEV_DEPLOY [branch]`; dev is then at `$SANGUITY_DEV_URL`) changes a shared install:
   ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
 - **Never tag or release without stopping to tell the owner**, even when the release bar is met.
-- When the task is done, run the `sanguity-workflow:post-mortem` skill before your final message.
+- When the task is done, run the post-mortem skill before your final message (`sanguity-workflow:post-mortem` in
+  Claude Code, `sanguity-post-mortem` where it is installed in `.agents/skills`).
 
 ## 6. Review rounds that converge
 
@@ -113,8 +130,8 @@ code; when it's unclear, log at each component boundary rather than guessing.
 3. **Every finding names its actor:** anonymous, share-link holder, phone-secret holder, viewer, member, admin, or
    the author of an imported file. A finding where that actor already has the power the exploit grants is dropped.
 4. **Verify before relaying:** a fresh agent per batch of about 8 findings runs the verifier prompt in
-   [review-round.md](review-round.md), on the finders' model. Only confirmed and unresolved findings reach you,
-   and you still check each one you relay.
+   [review-round.md](review-round.md), on the finders' model (without subagents: a separate pass, as in §1).
+   Only confirmed and unresolved findings reach you, and you still check each one you relay.
 5. **Sort:** gating means a regression in a path the round changed, data safety, privacy, security, or an
    accessibility blocker. Everything else gets one issue each in *Redesign backlog* (#20), labelled `polish`,
    `pre-existing`, `palette`, or `privacy` (a trade-off needing the owner). A data-safety fault that predates the
@@ -129,8 +146,11 @@ code; when it's unclear, log at each component boundary rather than guessing.
 8. **Stop** when a round finds nothing that gates. After round 3, do a remove-surface pass before round 4, and tell
    the owner if round 5 still gates. The same class failing two rounds in a row means changing approach or model.
 
-**Models:** Fable for closing checks, their verifiers, and re-reviews of security fixes (`model: 'fable'`). Opus
-for fixes, rebases, CI and merges. When a Fable check's results are in, tell the owner it's time to switch back.
+### Models
+
+Use the strongest model you have for closing checks, their verifiers, and re-reviews of security
+fixes, and a cheaper one for fixes, rebases, CI and merges. In Claude Code: Fable for the checks (`model: 'fable'`),
+Opus for the rest; when a Fable check's results are in, tell the owner it's time to switch back.
 
 ## Reports
 
@@ -145,8 +165,8 @@ for fixes, rebases, CI and merges. When a Fable check's results are in, tell the
 
 ## Measuring
 
-Whether this workflow pays is measured, not assumed. Agents' token use and full browser-check runs come from the
-transcripts on their own. Two things only you can record, with `python3 <this skill's folder>/scripts/metrics`:
+Whether this workflow pays is measured, not assumed. Claude Code agents' token use and full browser-check runs come from
+their transcripts on their own; other agents' runs aren't measured. Two things only you can record, with `python3 <this skill's folder>/scripts/metrics`:
 - **After sorting each review round:** `metrics round --change <issue, PR or branch> --round <n> --gating <n>
   --other <n> --confirmed <n> --rejected <n> --unresolved <n> --fix-induced <n> --tests-added <n> --classes <ids>`.
   `--fix-induced` counts gating findings in code the previous round's fixes added.

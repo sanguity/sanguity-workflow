@@ -202,6 +202,18 @@ class ToolTests(Fixtures):
         self.assertEqual(r["split"], "2026-12-05")
         self.assertIn("agents", r)
 
+    def test_crlf_files_are_found(self):
+        import subprocess as sp
+        d = Path(tempfile.mkdtemp(prefix="crlf-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        sp.run(["git", "init", "-q", str(d)], check=True)
+        sp.run(["git", "-C", str(d), "config", "core.autocrlf", "false"], check=True)
+        (d / "ok.txt").write_bytes(b"a\nb\n")
+        (d / "bad.txt").write_bytes(b"a\r\nb\r\n")
+        sp.run(["git", "-C", str(d), "add", "-A"], check=True)
+        self.assertEqual(t.crlf_files(d), ["bad.txt"])
+        self.assertEqual(t.crlf_files(d / "not-a-repo"), [])
+
     def test_plugin_check_passes_here(self):
         r = t.plugin_check()
         self.assertEqual(r["problems"], [])

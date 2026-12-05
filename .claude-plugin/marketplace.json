@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "sanguity-workflow",
-      "version": "0.7.1",
+      "version": "0.8.0",
       "source": "./",
       "description": "How work on Sanguity goes from issue to merge."
     }

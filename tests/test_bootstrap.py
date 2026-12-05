@@ -2,13 +2,18 @@
 already in a config, and that a stdio config it writes actually starts the server. Run with the project's .venv python:
 `python -m unittest tests/test_bootstrap.py`."""
 import asyncio
+import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -81,6 +86,258 @@ class Connect(unittest.TestCase):
         cfg = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["mcpServers"]["sanguity-workflow"]["type"], "http")
         self.assertTrue(cfg["mcpServers"]["sanguity-workflow"]["url"].endswith("/mcp"))
+
+
+def git_repo(root: Path) -> Path:
+    repo = root / "sanguity"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    return repo
+
+
+def excluded(repo: Path) -> str:
+    return (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+
+
+def status(repo: Path) -> str:
+    return subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=repo, capture_output=True,
+                          text=True, check=True).stdout
+
+
+class Checkout(unittest.TestCase):
+    """What bootstrap writes into the Sanguity checkout: stdio configs and the portable skills, all locally excluded."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="bootstrap-test-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.here = self.root / "here"
+        self.here.mkdir()
+        self.repo = git_repo(self.root)
+
+    def test_antigravity_config_goes_in_both_and_is_excluded(self):
+        lines = bootstrap.connect("antigravity", True, str(self.repo), self.here)
+        for w in (self.here, self.repo):
+            cfg = json.loads((w / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["mcpServers"]["sanguity-workflow"]["args"][-1], "main")
+            self.assertEqual(cfg["mcpServers"]["sanguity-workflow-dev"]["env"]["SANGUITY_REPO"], str(self.repo))
+        self.assertIn(".agents/mcp_config.json", excluded(self.repo).splitlines())
+        self.assertIn("agy", lines[-1])
+        bootstrap.connect("antigravity", True, str(self.repo), self.here)
+        self.assertEqual(excluded(self.repo).count(".agents/mcp_config.json"), 1)
+
+    def test_a_tracked_config_in_the_checkout_is_left_alone(self):
+        p = self.repo / ".cursor" / "mcp.json"
+        p.parent.mkdir()
+        p.write_text('{"mcpServers": {}}', encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        lines = bootstrap.connect("cursor", False, str(self.repo), self.here)
+        self.assertEqual(p.read_text(encoding="utf-8"), '{"mcpServers": {}}')
+        self.assertTrue(any(l.startswith("SKIP") for l in lines))
+        self.assertTrue((self.here / ".cursor" / "mcp.json").exists())
+
+    def test_skills_are_installed_renamed_and_marked(self):
+        out = bootstrap.install_skills(self.repo)
+        self.assertTrue(all(l.startswith("ok") for l in out), out)
+        for name in ("sanguity-workflow", "sanguity-post-mortem"):
+            d = self.repo / ".agents" / "skills" / name
+            self.assertRegex((d / "SKILL.md").read_text(encoding="utf-8"), rf"(?m)^name: {name}$")
+            self.assertEqual(json.loads((d / bootstrap.SKILL_MARKER).read_text(encoding="utf-8"))["version"],
+                             bootstrap.plugin_version())
+            self.assertFalse(list(d.rglob("__pycache__")))
+        self.assertTrue((self.repo / ".agents/skills/sanguity-workflow/scripts/review-package").exists())
+        self.assertTrue((self.repo / ".agents/skills/sanguity-post-mortem/scripts/suggestion-box").exists())
+        self.assertIn(".agents/skills/sanguity-workflow/", excluded(self.repo).splitlines())
+        self.assertEqual(bootstrap.skills_state(str(self.repo)),
+                         f"sanguity-workflow installed {bootstrap.plugin_version()}; "
+                         f"sanguity-post-mortem installed {bootstrap.plugin_version()}")
+        self.assertEqual(status(self.repo), "")  # nothing of ours shows as untracked
+
+    def test_reinstall_replaces_ours_but_not_a_foreign_folder(self):
+        bootstrap.install_skills(self.repo)
+        stale = self.repo / ".agents/skills/sanguity-workflow/old-file"
+        stale.write_text("x", encoding="utf-8")
+        foreign = self.repo / ".agents/skills/sanguity-post-mortem"
+        shutil.rmtree(foreign)
+        foreign.mkdir()
+        (foreign / "SKILL.md").write_text("mine", encoding="utf-8")
+        out = bootstrap.install_skills(self.repo)
+        self.assertFalse(stale.exists())
+        self.assertEqual((foreign / "SKILL.md").read_text(encoding="utf-8"), "mine")
+        self.assertTrue(any(l.startswith("SKIP .agents/skills/sanguity-post-mortem") for l in out), out)
+
+    def test_skill_state_is_reported_per_skill(self):
+        self.assertIn("sanguity-workflow not installed; sanguity-post-mortem not installed",
+                      bootstrap.skills_state(str(self.repo)))
+        bootstrap.install_skills(self.repo)
+        m = self.repo / ".agents/skills/sanguity-workflow" / bootstrap.SKILL_MARKER
+        m.write_text(json.dumps({"version": "0.0.1"}), encoding="utf-8")
+        foreign = self.repo / ".agents/skills/sanguity-post-mortem"
+        shutil.rmtree(foreign)
+        foreign.mkdir()
+        self.assertEqual(bootstrap.skills_state(str(self.repo)),
+                         "sanguity-workflow stale 0.0.1 (run skills); "
+                         "sanguity-post-mortem present but not ours (left alone)")
+        # a tracked copy is the project's, marker or not
+        shutil.rmtree(foreign)
+        bootstrap.install_skills(self.repo)
+        subprocess.run(["git", "-c", "core.autocrlf=false", "add", "-f", ".agents/skills/sanguity-post-mortem"],
+                       cwd=self.repo, check=True)
+        self.assertIn("sanguity-post-mortem present but not ours", bootstrap.skills_state(str(self.repo)))
+
+    def test_a_failed_install_leaves_the_earlier_copy_and_a_rerun_repairs(self):
+        real = shutil.copytree
+
+        def half_copy(src, dst, *args, **kw):
+            real(src, dst, *args, **kw)
+            if not args:  # the outer call, once everything is copied
+                raise OSError("disk full")
+
+        marker = self.repo / ".agents/skills/sanguity-workflow" / bootstrap.SKILL_MARKER
+        # a first install that fails must not leave an unmarked folder later runs take for someone else's
+        with mock.patch.object(bootstrap.shutil, "copytree", half_copy):
+            try:
+                bootstrap.install_skills(self.repo)
+            except OSError:
+                pass
+        self.assertFalse((self.repo / ".agents/skills/sanguity-workflow").exists())
+        out = bootstrap.install_skills(self.repo)
+        self.assertTrue(all(l.startswith("ok") for l in out), out)
+        # a reinstall that fails keeps the earlier, marked copy
+        marker.write_text(json.dumps({"version": "0.0.1"}), encoding="utf-8")
+        with mock.patch.object(bootstrap.shutil, "copytree", half_copy):
+            try:
+                out = bootstrap.install_skills(self.repo)
+                self.assertTrue(any(l.startswith("FAIL") for l in out), out)
+            except OSError:
+                pass
+        self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["version"], "0.0.1")
+        out = bootstrap.install_skills(self.repo)
+        self.assertTrue(all(l.startswith("ok") for l in out), out)
+        self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["version"], bootstrap.plugin_version())
+        self.assertEqual(sorted(p.name for p in (self.repo / ".agents/skills").iterdir()),
+                         ["sanguity-post-mortem", "sanguity-workflow"])  # no temporary folders left
+
+    def test_a_missing_name_line_is_a_fail_line_not_an_exit(self):
+        with mock.patch.object(bootstrap.re, "subn", return_value=("x", 0)):
+            out = bootstrap.install_skills(self.repo)
+        self.assertTrue(all(l.startswith("FAIL") for l in out), out)
+        self.assertFalse((self.repo / ".agents/skills/sanguity-workflow").exists())
+
+    def test_a_link_is_skipped(self):
+        target = self.root / "elsewhere"
+        target.mkdir()
+        link = self.repo / ".agents/skills/sanguity-workflow"
+        link.parent.mkdir(parents=True)
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+            if r.returncode:
+                self.skipTest("can't make a symlink or junction here")
+        out = bootstrap.install_skills(self.repo)
+        self.assertTrue(any(l.startswith("SKIP .agents/skills/sanguity-workflow") for l in out), out)
+        self.assertTrue(target.exists())
+        self.assertIn("sanguity-workflow present but not ours", bootstrap.skills_state(str(self.repo)))
+
+    def test_only_our_folders_are_excluded(self):
+        (self.repo / ".git" / "info" / "exclude").write_text(".agents/skills/sanguity-*/\n", encoding="utf-8")
+        bootstrap.install_skills(self.repo)
+        other = self.repo / ".agents/skills/sanguity-other"
+        other.mkdir()
+        (other / "SKILL.md").write_text("x", encoding="utf-8")
+        lines = excluded(self.repo).splitlines()
+        self.assertNotIn(".agents/skills/sanguity-*/", lines)  # the old glob is dropped
+        self.assertIn(".agents/skills/sanguity-post-mortem/", lines)
+        self.assertIn(".agents/skills/sanguity-other/", status(self.repo))
+
+    def test_a_failing_git_writes_nothing_in_the_checkout(self):
+        real = subprocess.run
+
+        def dubious(cmd, *args, **kw):
+            if cmd and cmd[0] == "git":
+                return subprocess.CompletedProcess(cmd, 128, "", "fatal: detected dubious ownership in repository")
+            return real(cmd, *args, **kw)
+
+        before = excluded(self.repo)
+        with mock.patch.object(bootstrap.subprocess, "run", dubious):
+            out = bootstrap.install_skills(self.repo)
+            lines = bootstrap.connect("cursor", False, str(self.repo), self.here)
+            state = bootstrap.skills_state(str(self.repo))
+        self.assertTrue(state.startswith("can't tell") and "dubious ownership" in state, state)
+        self.assertFalse((self.repo / ".agents").exists())
+        self.assertFalse((self.repo / ".cursor").exists())
+        self.assertEqual(excluded(self.repo), before)
+        self.assertTrue(all(l.startswith("SKIP") and "dubious ownership" in l for l in out), out)
+        self.assertTrue(any(l.startswith("SKIP") and "dubious ownership" in l for l in lines), lines)
+        self.assertTrue((self.here / ".cursor" / "mcp.json").exists())  # this repo's own copy still gets written
+
+    def test_gemini_context_is_kept_in_the_checkout_and_extended_here(self):
+        (self.repo / ".gemini").mkdir()
+        (self.repo / ".gemini" / "settings.json").write_text(
+            json.dumps({"context": {"fileName": "GEMINI.md"}, "theme": "x"}), encoding="utf-8")
+        (self.here / ".gemini").mkdir()
+        (self.here / ".gemini" / "settings.json").write_text(
+            json.dumps({"context": {"fileName": ["NOTES.md"]}}), encoding="utf-8")
+        bootstrap.connect("gemini", False, str(self.repo), self.here)
+        theirs = json.loads((self.repo / ".gemini" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(theirs["context"], {"fileName": "GEMINI.md"})
+        self.assertEqual(theirs["theme"], "x")
+        self.assertIn("sanguity-workflow", theirs["mcpServers"])
+        ours = json.loads((self.here / ".gemini" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(ours["context"]["fileName"], ["NOTES.md", "AGENTS.md", "GEMINI.md"])
+
+    def test_a_config_that_was_already_there_is_not_hidden(self):
+        p = self.repo / ".cursor" / "mcp.json"
+        p.parent.mkdir()
+        p.write_text('{"mcpServers": {}}', encoding="utf-8")
+        lines = bootstrap.connect("cursor", False, str(self.repo), self.here)
+        self.assertNotIn(".cursor/mcp.json", excluded(self.repo))
+        self.assertTrue(any(l.startswith("note") and "already there" in l for l in lines), lines)
+        self.assertIn("sanguity-workflow", json.loads(p.read_text(encoding="utf-8"))["mcpServers"])
+        bootstrap.connect("antigravity", False, str(self.repo), self.here)  # created by us: excluded
+        self.assertIn(".agents/mcp_config.json", excluded(self.repo).splitlines())
+
+    def test_files_are_written_with_lf(self):
+        bootstrap.install_skills(self.repo)
+        for c in ("codex", "gemini", "cursor"):
+            bootstrap.connect(c, True, str(self.repo), self.here)
+        files = [self.repo / ".agents/skills/sanguity-workflow/SKILL.md",
+                 self.repo / ".agents/skills/sanguity-workflow" / bootstrap.SKILL_MARKER,
+                 self.repo / ".git/info/exclude"]
+        for w in (self.repo, self.here):
+            files += [w / ".codex/config.toml", w / ".gemini/settings.json", w / ".cursor/mcp.json"]
+        for f in files:
+            self.assertNotIn(b"\r\n", f.read_bytes(), f)
+
+    def test_skills_reach_linked_worktrees(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], cwd=self.repo, check=True)
+        wt = self.root / "wt"
+        subprocess.run(["git", "worktree", "add", "-q", str(wt)], cwd=self.repo, check=True)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            bootstrap.main(["skills", "--repo", str(self.repo), "--all-worktrees"])
+        self.assertIn("worktree", out.getvalue())
+        for w in (self.repo, wt):
+            self.assertTrue((w / ".agents/skills/sanguity-workflow" / bootstrap.SKILL_MARKER).exists(), w)
+            self.assertEqual(status(w), "", w)  # the shared info/exclude hides them in every worktree
+        shutil.rmtree(self.repo / ".agents")
+        with redirect_stdout(io.StringIO()):
+            bootstrap.main(["skills", "--repo", str(wt)])  # one linked worktree, named directly
+        self.assertTrue((wt / ".agents/skills/sanguity-post-mortem/SKILL.md").exists())
+        self.assertFalse((self.repo / ".agents").exists())
+
+    def test_setup_says_when_skills_were_not_installed(self):
+        lines, skills = bootstrap.setup_clients(["cursor"], False, None, self.here)
+        self.assertFalse(skills)
+        self.assertTrue(any("weren't installed" in l and "skills --repo PATH" in l for l in lines), lines)
+        self.assertNotIn(".agents/skills", bootstrap.done_line(8765, skills))
+        lines, skills = bootstrap.setup_clients(["cursor"], False, str(self.repo), self.here)
+        self.assertTrue(skills)
+        self.assertTrue(any("worktree" in l for l in lines), lines)
+        self.assertIn(".agents/skills", bootstrap.done_line(8765, skills))
 
 
 class StdioFromConfig(unittest.TestCase):

@@ -9,10 +9,16 @@ it runs before anything is installed. Every step is safe to run again.
   python bootstrap.py start | stop | status   the HTTP server in the background (http://127.0.0.1:8765/mcp, /mcp/dev)
   python bootstrap.py verify [--dev]       connect as an agent would, over HTTP and stdio, and list the tools
   python bootstrap.py connect NAME [--dev] write NAME's MCP config for this project, or print it
+  python bootstrap.py skills [--repo PATH] [--all-worktrees]
+                                           copy the workflow and post-mortem skills into the Sanguity checkout's
+                                           .agents/skills, for agents other than Claude Code. A new git worktree
+                                           doesn't get them (or the configs): pass it as --repo, or --all-worktrees
 
 Clients (NAME): claude, copilot (both read .mcp.json and use the HTTP server, so it must be running), codex, gemini,
-cursor (each gets a project config that launches the server over stdio itself; nothing needs to keep running).
-Config files written for codex, gemini and cursor hold this machine's paths and are git-ignored.
+cursor, antigravity (each gets a project config that launches the server over stdio itself; nothing needs to keep
+running). Those configs hold this machine's paths: they are git-ignored here, and when the Sanguity checkout is known
+they are written there too, never over a file git tracks, and one bootstrap creates is listed in its .git/info/exclude.
+When git fails in the checkout (e.g. "dubious ownership"), nothing is written there.
 
 --repo is the Sanguity checkout the tools work in when a call names none. It is remembered in .sanguity-mcp/state.json.
 Without it, a sibling folder named `sanguity` that is a git checkout is used, if there is one.
@@ -41,8 +47,13 @@ LOG = STATE_DIR / "server.log"
 NAME = "sanguity-workflow"
 DEV_NAME = "sanguity-workflow-dev"
 DEFAULT_PORT = 8765
-CLIENTS = ("claude", "copilot", "codex", "gemini", "cursor")
-CLIENT_CLIS = {"claude": "claude", "codex": "codex", "gemini": "gemini", "cursor": "cursor", "copilot (VS Code)": "code"}
+CLIENTS = ("claude", "copilot", "codex", "gemini", "cursor", "antigravity")
+CLIENT_CLIS = {"claude": "claude", "codex": "codex", "gemini": "gemini", "cursor": "cursor", "antigravity": "agy",
+               "copilot (VS Code)": "code"}
+# Skills other agents load from <workspace>/.agents/skills (Codex, Antigravity). Claude Code gets them from the plugin.
+PORTABLE_SKILLS = {"workflow": "sanguity-workflow", "post-mortem": "sanguity-post-mortem"}
+SKILL_MARKER = ".installed-by-sanguity-workflow"
+STDIO_CLIENTS = ("codex", "gemini", "cursor", "antigravity")
 WINDOWS = os.name == "nt"
 
 
@@ -75,7 +86,7 @@ def load_state() -> dict:
 def save_state(**kw) -> dict:
     s = {**load_state(), **{k: v for k, v in kw.items() if v is not None}}
     STATE_DIR.mkdir(exist_ok=True)
-    STATE.write_text(json.dumps(s, indent=1) + "\n", encoding="utf-8")
+    STATE.write_text(json.dumps(s, indent=1) + "\n", encoding="utf-8", newline="\n")
     return s
 
 
@@ -105,6 +116,186 @@ def resolve_repo(given: str | None) -> str | None:
 
 def venv_python() -> Path:
     return VENV / ("Scripts/python.exe" if WINDOWS else "bin/python")
+
+
+def plugin_version() -> str:
+    try:
+        return json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return "unknown"
+
+
+# ------------------------------------------------------------------------------- files in the Sanguity checkout
+
+def is_checkout(repo: str | Path | None) -> bool:
+    return bool(repo) and (Path(repo) / ".git").exists()
+
+
+class GitError(Exception):
+    """git failed in the checkout (not installed, not a repo, 'dubious ownership' in a container...). Then we can't
+    tell what it tracks, so nothing is written there."""
+
+
+def git(repo: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+    try:
+        r = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True)
+    except OSError as e:
+        raise GitError(f"git {args[0]}: {e}") from e
+    if r.returncode not in ok:
+        raise GitError((r.stderr or r.stdout).strip()[:300] or f"git {args[0]} exited {r.returncode}")
+    return r
+
+
+def tracked(repo: Path, rel: str) -> bool:
+    """Is anything at or under `rel` tracked by git in `repo`? Those files belong to the project, not to us. Raises
+    GitError when git can't say."""
+    return bool(git(repo, "ls-files", "--", rel).stdout.strip())
+
+
+def ignored(repo: Path, rel: str) -> bool:
+    return git(repo, "check-ignore", "-q", "--", rel, ok=(0, 1)).returncode == 0
+
+
+EXCLUDE_HEAD = "# sanguity-workflow (bootstrap.py): files with this machine's paths, and installed skills"
+OLD_EXCLUDES = (".agents/skills/sanguity-*/",)  # an 0.8.0 pre-release excluded this glob; it hid folders not ours
+
+
+def git_exclude(repo: Path, patterns: list[str]) -> list[str]:
+    """Add patterns to the checkout's info/exclude (local, never committed; in a linked worktree, the one all its
+    worktrees share). Returns the ones added. Raises GitError or OSError when it can't, so call it before writing."""
+    out = git(repo, "rev-parse", "--git-path", "info/exclude").stdout.strip()
+    path = Path(out) if Path(out).is_absolute() else Path(repo) / out
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    lines = text.splitlines()
+    kept = [l for l in lines if l not in OLD_EXCLUDES]
+    new = [p for p in patterns if p not in kept]
+    if new or kept != lines:
+        add = ([EXCLUDE_HEAD] if new and EXCLUDE_HEAD not in kept else []) + new
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(l + "\n" for l in kept + add), encoding="utf-8", newline="\n")
+    return new
+
+
+def is_link(p: Path) -> bool:
+    """A symlink, or on Windows a junction (or other reparse point). We neither delete through nor write into one."""
+    if os.path.islink(p):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    if isjunction and isjunction(p):
+        return True
+    if WINDOWS:
+        try:
+            return bool(getattr(os.lstat(p), "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+        except OSError:
+            return False
+    return False
+
+
+def build_skill(src: Path, dest: Path, name: str, version: str) -> None:
+    """Build the copy in a sibling temporary folder, mark it, and only then swap it in, so a failure leaves the earlier
+    copy (or nothing), never an unmarked half copy that later runs would take for someone else's."""
+    tmp, old = dest.parent / f".{name}.tmp-install", dest.parent / f".{name}.tmp-old"
+    for t in (tmp, old):  # leftovers of an interrupted run; the names are ours
+        if is_link(t):
+            raise OSError(f"{t} is a link; remove it")
+        if t.exists():
+            shutil.rmtree(t)
+    try:
+        shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        skill = tmp / "SKILL.md"
+        text, n = re.subn(r"^name:.*$", f"name: {name}", skill.read_text(encoding="utf-8"), count=1, flags=re.M)
+        if not n:
+            raise ValueError(f"{src / 'SKILL.md'} has no name: line in its frontmatter")
+        skill.write_text(text, encoding="utf-8", newline="\n")
+        (tmp / SKILL_MARKER).write_text(json.dumps({"version": version, "source": str(src)}, indent=1) + "\n",
+                                        encoding="utf-8", newline="\n")
+        if dest.exists():
+            dest.rename(old)
+        try:
+            tmp.rename(dest)
+        except OSError:
+            if old.exists() and not dest.exists():
+                old.rename(dest)
+            raise
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install_skills(repo: Path) -> list[str]:
+    """Copy the portable skills into <repo>/.agents/skills/sanguity-*, replacing an earlier copy of ours. A folder we
+    didn't write (no marker), a link, or anything git tracks is left alone; so is everything when git fails."""
+    out: list[str] = []
+    version = plugin_version()
+    for src, name in PORTABLE_SKILLS.items():
+        rel = f".agents/skills/{name}"
+        dest = repo / rel
+        try:
+            if tracked(repo, rel):
+                out.append(f"SKIP {rel}: git tracks it in {repo}, so it isn't ours to replace")
+                continue
+        except GitError as e:
+            out.append(f"SKIP {rel}: git can't tell what it tracks in {repo}, so nothing was written ({e})")
+            continue
+        if is_link(dest):
+            out.append(f"SKIP {rel}: it is a link or junction; remove it to install")
+            continue
+        if dest.exists() and not (dest / SKILL_MARKER).is_file():
+            out.append(f"SKIP {rel}: it exists and wasn't installed by bootstrap.py; move it away to install")
+            continue
+        try:
+            git_exclude(repo, [rel + "/"])
+        except (GitError, OSError) as e:
+            out.append(f"SKIP {rel}: couldn't add it to git's info/exclude, so nothing was written ({e})")
+            continue
+        try:
+            build_skill(ROOT / "skills" / src, dest, name, version)
+        except (OSError, ValueError) as e:
+            out.append(f"FAIL {rel}: {e}. Any earlier copy is unchanged; run `python bootstrap.py skills` again")
+            continue
+        out.append(f"ok   {rel} (version {version})")
+    return out
+
+
+def worktrees(repo: Path) -> list[Path]:
+    """Every worktree of the checkout's repository that is on disk, main one first."""
+    r = git(repo, "worktree", "list", "--porcelain")
+    paths = [Path(l[len("worktree "):]) for l in r.stdout.splitlines() if l.startswith("worktree ")]
+    return [p for p in paths if (p / ".git").exists()]
+
+
+WORKTREE_NOTE = ("New git worktrees of the checkout don't get these: run `python bootstrap.py skills --repo <worktree>` "
+                 "(or `skills --all-worktrees`), and copy the checkout's agent config (.codex/config.toml, .gemini/settings.json, "
+                 ".cursor/mcp.json, .agents/mcp_config.json) into it, or put those entries in your agent's user-level "
+                 "config. Those configs name the main checkout as SANGUITY_REPO, so an agent in a worktree must pass "
+                 "`repo` on each tool call.")
+
+
+def skills_state(repo: str | None) -> str:
+    """One state per skill: installed <v>, stale <v> (run skills), not installed, or present but not ours."""
+    if not is_checkout(repo):
+        return "no checkout"
+    parts, missing = [], False
+    for name in PORTABLE_SKILLS.values():
+        d = Path(repo) / ".agents" / "skills" / name
+        try:
+            theirs = tracked(Path(repo), f".agents/skills/{name}")
+        except GitError as e:
+            return f"can't tell: git failed in {repo} ({e})"
+        if is_link(d) or theirs or (d.exists() and not (d / SKILL_MARKER).is_file()):
+            parts.append(f"{name} present but not ours (left alone)")
+            continue
+        if not d.exists():
+            parts.append(f"{name} not installed")
+            missing = True
+            continue
+        try:
+            v = json.loads((d / SKILL_MARKER).read_text(encoding="utf-8")).get("version")
+        except (OSError, ValueError, AttributeError):
+            v = None
+        parts.append(f"{name} installed {v}" if v == plugin_version() else f"{name} stale {v} (run skills)")
+    return "; ".join(parts) + (" (`python bootstrap.py skills` for agents other than Claude Code)" if missing else "")
 
 
 # ------------------------------------------------------------------------------------------------------------ check
@@ -236,9 +427,10 @@ def cmd_stop(a=None) -> None:
 def cmd_status(a=None) -> None:
     p = port(a)
     h = health(p)
-    s = load_state()
+    repo = resolve_repo(getattr(a, "repo", None) if a else None)  # --repo, $SANGUITY_REPO, saved, sibling
     say(f"  server: {'running ' + base_url(p) + ' (version ' + str(h.get('version')) + ')' if h else 'not running'}")
-    say(f"  installed: {'yes' if venv_python().exists() else 'no'}   checkout: {s.get('repo') or 'none'}")
+    say(f"  installed: {'yes' if venv_python().exists() else 'no'}   checkout: {repo or 'none'}")
+    say(f"  portable skills: {skills_state(repo)}")
 
 
 # ------------------------------------------------------------------------------------------------------- verify
@@ -272,7 +464,8 @@ def stdio_entry(dev: bool, repo: str | None) -> dict:
     return e
 
 
-def merge_json(path: Path, key: str, entries: dict, extra: dict | None = None) -> None:
+def merge_json(path: Path, key: str, entries: dict, edit=None) -> None:
+    """Add `entries` under `key`, keeping everything else; `edit(data)` may change more."""
     data: dict = {}
     if path.exists():
         try:
@@ -280,13 +473,28 @@ def merge_json(path: Path, key: str, entries: dict, extra: dict | None = None) -
         except ValueError:
             fail(f"{path} isn't valid JSON; fix it first, then run connect again")
     data.setdefault(key, {}).update(entries)
-    for k, v in (extra or {}).items():
-        if isinstance(v, dict):
-            data.setdefault(k, {}).update(v)
-        else:
-            data[k] = v
+    if edit:
+        edit(data)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+GEMINI_CONTEXT = ["AGENTS.md", "GEMINI.md"]
+
+
+def gemini_context(append: bool):
+    """Set Gemini's context.fileName when it has none. With `append`, also add our names to a list already there. A
+    value someone chose otherwise is kept."""
+    def edit(data: dict) -> None:
+        ctx = data.setdefault("context", {})
+        if not isinstance(ctx, dict):
+            return
+        cur = ctx.get("fileName")
+        if cur is None:
+            ctx["fileName"] = list(GEMINI_CONTEXT)
+        elif append and isinstance(cur, list):
+            cur += [n for n in GEMINI_CONTEXT if n not in cur]
+    return edit
 
 
 def toml_str(s: str) -> str:
@@ -312,7 +520,7 @@ def write_codex(path: Path, dev: bool, repo: str | None) -> None:
     pat = re.compile(r"# >>> sanguity-workflow .*?# <<< sanguity-workflow <<<\n?", re.S)
     text = pat.sub(lambda _: block, text) if pat.search(text) else (text.rstrip() + "\n\n" if text.strip() else "") + block
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT) -> list[str]:
@@ -345,22 +553,50 @@ def connect(client: str, dev: bool, repo: str | None, root: Path = ROOT) -> list
                 merge_json(root / ".vscode" / "mcp.json", "servers",
                            {DEV_NAME: {"type": "http", "url": f"{base_url(p)}/mcp/dev"}})
                 out.append(f"wrote {root / '.vscode' / 'mcp.json'} with {DEV_NAME}")
-    elif client == "codex":
-        path = root / ".codex" / "config.toml"
-        write_codex(path, dev, repo)
-        out.append(f"wrote {path} ({', '.join(names)}, over stdio). Codex reads project config only for trusted "
-                   f"projects: trust this folder when Codex asks, or copy the block into ~/.codex/config.toml.")
-    elif client == "gemini":
-        path = root / ".gemini" / "settings.json"
-        merge_json(path, "mcpServers", names, {"context": {"fileName": ["AGENTS.md", "GEMINI.md"]}})
-        out.append(f"wrote {path} ({', '.join(names)}, over stdio; AGENTS.md set as context). Restart Gemini CLI.")
-    elif client == "cursor":
-        path = root / ".cursor" / "mcp.json"
-        merge_json(path, "mcpServers", names)
-        out.append(f"wrote {path} ({', '.join(names)}, over stdio). Enable them under Cursor Settings, MCP.")
+    elif client in STDIO_CLIENTS:
+        rel = STDIO_CONFIG[client]
+        where = [root] + ([Path(repo)] if is_checkout(repo) and Path(repo).resolve() != Path(root).resolve() else [])
+        written = []
+        for w in where:
+            path = w / rel
+            if w != root:
+                # In the checkout: never a tracked file; exclude a file we create before creating it; a file that was
+                # already there stays visible to git (it may be theirs), with a note.
+                try:
+                    if tracked(w, rel):
+                        out.append(f"SKIP {path}: git tracks it there; add the entries by hand")
+                        continue
+                    if not path.exists():
+                        git_exclude(w, [rel])
+                    elif not ignored(w, rel):
+                        out.append(f"note {path} was already there and git doesn't ignore it; it now holds this "
+                                   f"machine's paths, so keep it out of commits")
+                except (GitError, OSError) as e:
+                    out.append(f"SKIP {path}: git can't tell what it tracks there, so nothing was written ({e})")
+                    continue
+            if client == "codex":
+                write_codex(path, dev, repo)
+            elif client == "gemini":  # in the checkout, only the servers, unless it names no context files at all
+                merge_json(path, "mcpServers", names, gemini_context(append=w == root))
+            else:  # cursor, antigravity: the same mcpServers shape
+                merge_json(path, "mcpServers", names)
+            written.append(str(path))
+        if written:
+            out.append(f"wrote {' and '.join(written)} ({', '.join(names)}, over stdio). {STDIO_NEXT[client]}")
     else:
         fail(f"unknown client {client!r}; one of {', '.join(CLIENTS)}")
     return out
+
+
+STDIO_CONFIG = {"codex": ".codex/config.toml", "gemini": ".gemini/settings.json", "cursor": ".cursor/mcp.json",
+                "antigravity": ".agents/mcp_config.json"}
+STDIO_NEXT = {
+    "codex": "Codex reads project config only for trusted projects: trust the folder when Codex asks, or copy the "
+             "block into ~/.codex/config.toml.",
+    "gemini": "AGENTS.md is set as context where no context file was named. Restart Gemini CLI.",
+    "cursor": "Enable them under Cursor Settings, MCP.",
+    "antigravity": "Start agy (or `agy -p`) in that folder; `agy` lists the servers with /mcp.",
+}
 
 
 def cmd_connect(a) -> None:
@@ -369,6 +605,48 @@ def cmd_connect(a) -> None:
     for client in a.clients:
         for line in connect(client, a.dev, repo):
             say(f"  {line}")
+
+
+def cmd_skills(a) -> None:
+    repo = resolve_repo(a.repo)
+    if not repo:
+        fail("no Sanguity checkout: pass --repo PATH")
+    targets = [Path(repo)]
+    if getattr(a, "all_worktrees", False):
+        try:
+            targets = worktrees(Path(repo)) or targets
+        except GitError as e:
+            fail(f"can't list the worktrees of {repo}: {e}")
+    for t in targets:
+        if len(targets) > 1:
+            say(f"  {t}")
+        for line in install_skills(t):
+            say(f"  {line}")
+    say(f"  {WORKTREE_NOTE}")
+
+
+def setup_clients(clients: list[str], dev: bool, repo: str | None, root: Path = ROOT) -> tuple[list[str], bool]:
+    """Setup's steps 5 and 6: connect each client, then the portable skills when an agent other than Claude Code may
+    use them. Returns the lines to show and whether the skills are in the checkout."""
+    out = [f"5. Connecting {', '.join(clients)}"]
+    for c in clients:
+        out += [f"  {line}" for line in connect(c, dev, repo, root)]
+    if not any(c != "claude" for c in clients):
+        return out, False
+    if not repo:
+        out.append("6. The portable skills weren't installed: there is no Sanguity checkout. Run "
+                   "`python bootstrap.py skills --repo PATH` to put them in its .agents/skills.")
+        return out, False
+    out.append(f"6. Installing the portable skills into {repo}")
+    lines = install_skills(Path(repo))
+    out += [f"  {line}" for line in lines] + [f"  {WORKTREE_NOTE}"]
+    return out, any(l.startswith("ok") for l in lines)
+
+
+def done_line(p: int, skills: bool) -> str:
+    return (f"Done. Tools: {base_url(p)}/mcp (agents) and /mcp/dev (development). In Claude Code load the skill "
+            f"`sanguity-workflow:workflow` for Sanguity work" +
+            ("; other agents find it as `sanguity-workflow` in the checkout's .agents/skills." if skills else "."))
 
 
 # -------------------------------------------------------------------------------------------------------- setup
@@ -385,18 +663,16 @@ def cmd_setup(a) -> None:
     if not cmd_verify(a):
         fail("verification failed; see above and .sanguity-mcp/server.log")
     clients = a.clients or []
+    skills = False
     if clients:
-        say("5. Connecting " + ", ".join(clients))
-        repo = resolve_repo(a.repo)
-        for c in clients:
-            for line in connect(c, a.dev, repo):
-                say(f"  {line}")
+        lines, skills = setup_clients(clients, a.dev, resolve_repo(a.repo))
+        for line in lines:
+            say(line)
     else:
         say("5. No --client given. Claude Code and Copilot already read .mcp.json; for others run "
-            "`python bootstrap.py connect codex|gemini|cursor`.")
+            "`python bootstrap.py connect codex|gemini|cursor|antigravity`.")
     say("")
-    say(f"Done. Tools: {base_url(port(a))}/mcp (agents) and /mcp/dev (development). "
-        f"Load the skill `sanguity-workflow:workflow` for Sanguity work, `sanguity-workflow:mcp-test` to test the server.")
+    say(done_line(port(a), skills))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -422,9 +698,12 @@ def main(argv: list[str] | None = None) -> None:
     common(sub.add_parser("status"))
     common(sub.add_parser("verify"))
     common(sub.add_parser("connect"), "positional")
+    sk = common(sub.add_parser("skills", help="install the portable skills into the Sanguity checkout"))
+    sk.add_argument("--all-worktrees", action="store_true",
+                    help="install into every worktree of the checkout (`git worktree list`)")
     a = ap.parse_args(argv)
     {"setup": cmd_setup, "install": cmd_install, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
-     "connect": cmd_connect}.get(a.cmd, lambda _a: None)(a)
+     "connect": cmd_connect, "skills": cmd_skills}.get(a.cmd, lambda _a: None)(a)
     if a.cmd == "check" and not cmd_check(a):
         sys.exit(1)
     if a.cmd == "verify" and not cmd_verify(a):
