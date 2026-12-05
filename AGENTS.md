@@ -37,6 +37,13 @@ edit the user's global agent config unless they ask; `connect` writes project-le
 | `python bootstrap.py start` / `stop` | The background HTTP server. Its log is `.sanguity-mcp/server.log`. |
 | `python bootstrap.py connect <client> [--dev]` | Only the config step, for another client. |
 
+## Doing the work
+
+- For Sanguity work, or when asked to follow the Sanguity workflow, read `skills/workflow/SKILL.md` and follow it.
+  Where it names a tool, the `sanguity-workflow` MCP server provides it.
+- After each completed task, follow `skills/post-mortem/SKILL.md`: record what got in your way with its
+  `suggestion-box` script, before your final message.
+
 ## Working on this repository
 
 - The plugin is described in README.md; the workflow is `skills/workflow/SKILL.md`.
