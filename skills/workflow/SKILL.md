@@ -144,8 +144,9 @@ code; when it's unclear, log at each component boundary rather than guessing.
 - **Watch CI after every PR you open or push to**, without being asked: follow `gh pr checks <N>` until nothing is
   pending (in Claude Code, a Monitor that polls it), fix each failure on the branch, push, and watch again. Report when
   it's green or blocked on something real; the merge is still the owner's.
-- Redeploying dev (`$SANGUITY_DEV_DEPLOY [branch]`; dev is then at `$SANGUITY_DEV_URL`) changes a shared install:
-  ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
+- **After every merge to main, redeploy dev from main** without asking (`$SANGUITY_DEV_DEPLOY main`; dev is then at
+  `$SANGUITY_DEV_URL`), check it answers, and say so in the report. Deploying a branch before its merge changes a
+  shared install: ask first unless the owner asked. If the variable isn't set, this machine has no dev install.
 - **Never tag or release without stopping to tell the owner**, even when the release bar is met.
 - When the task is done, run the post-mortem skill before your final message (`sanguity-workflow:post-mortem` in
   Claude Code, `sanguity-post-mortem` where it is installed in `.agents/skills`).
